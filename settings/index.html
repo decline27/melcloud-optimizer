@@ -482,7 +482,7 @@
           <input type="checkbox" id="flow_boost_enabled" />
           <span>Flow boost when the curve cannot keep up (Curve mode)</span>
         </label>
-        <p class="homey-form-helper">MELCloud cannot change the heating curve remotely. With this on, when the room stays well below the target while the heat pump is already heating, the app switches zone 1 to Flow mode with a hotter water temperature (never above the cap), raises it step by step while the room is not warming, and switches back to Curve mode once the room is close to the target. Waits out expensive hours unless the room is below your comfort minimum.</p>
+        <p class="homey-form-helper">MELCloud cannot change the heating curve remotely. With this on, when the room stays well below the target while the heat pump is already heating, the app switches zone 1 to Flow mode with a hotter water temperature (never above the cap), raises it step by step while the room is not warming, and switches back to Curve mode once the room is close to the target. The target used here is never above the middle of your Home comfort range. Waits out expensive hours unless the room is below your comfort minimum.</p>
         <div class="homey-form-row">
           <div class="homey-form-col">
             <label class="homey-form-label" for="flow_boost_entry_deficit_c">Start when room is below target by (°C)</label>
@@ -501,7 +501,12 @@
           <div class="homey-form-col">
             <label class="homey-form-label" for="flow_boost_step_c">Water step (°C)</label>
             <input class="homey-form-input" id="flow_boost_step_c" type="number" min="1" max="5" step="1" value="2" />
-            <p class="homey-form-helper">Added above the curve's water temperature on start, and per hourly raise.</p>
+            <p class="homey-form-helper">Added above the curve's water temperature on start, and per raise.</p>
+          </div>
+          <div class="homey-form-col">
+            <label class="homey-form-label" for="flow_boost_raise_hours">Raise after no warming for (hours)</label>
+            <input class="homey-form-input" id="flow_boost_raise_hours" type="number" min="1" max="6" step="1" value="2" />
+            <p class="homey-form-helper">How long the room may go without warming before the water goes up another step.</p>
           </div>
           <div class="homey-form-col">
             <label class="homey-form-label" for="flow_boost_max_flow_c">Max water temperature (°C)</label>
@@ -952,6 +957,7 @@
         { key: 'flow_boost_exit_margin_c', min: 0, max: 2, label: 'flow boost stop margin' },
         { key: 'flow_boost_step_c', min: 1, max: 5, label: 'flow boost water step' },
         { key: 'flow_boost_max_flow_c', min: 30, max: 55, label: 'flow boost max water temperature' },
+        { key: 'flow_boost_raise_hours', min: 1, max: 6, label: 'flow boost raise delay' },
       ];
       const autoSettings = (function () {
         const FIELDS = [

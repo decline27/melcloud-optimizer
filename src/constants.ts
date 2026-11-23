@@ -139,7 +139,7 @@ export const POWER_CALIBRATION_CONSTANTS = {
 export const FLOW_BOOST_CONSTANTS = {
     /** Off unless the user turns it on: it overrides the user's chosen Curve mode. */
     DEFAULT_ENABLED: false,
-    /** Room below the zone target by at least this much counts as a deficit, °C. */
+    /** Room below the reference (see DEFAULT_EXIT_MARGIN_C) by at least this much is a deficit, °C. */
     DEFAULT_ENTRY_DEFICIT_C: 1.5,
     /** The deficit must last this long, with the zone heating, before the boost starts, hours. */
     DEFAULT_ENTRY_HOURS: 2,
@@ -147,8 +147,17 @@ export const FLOW_BOOST_CONSTANTS = {
     DEFAULT_STEP_C: 2,
     /** Highest water temperature the boost ever sets, °C. */
     DEFAULT_MAX_FLOW_C: 45,
-    /** The boost ends once the room is within this much of the zone target, °C. */
+    /**
+     * The boost ends once the room is within this much of the reference, °C. The reference is
+     * the zone target, capped at the middle of the comfort band (the optimizer raises the target
+     * while the room is cold: 22 -> 24 °C within two hours of boosting, live 2026-11-23).
+     */
     DEFAULT_EXIT_MARGIN_C: 0.5,
+    /**
+     * Hours without a new room high before the water is raised another step. Live 2026-11-23 the
+     * first 0.5 °C sensor step came 1.5 h after the boost started, so one hour raised too early.
+     */
+    DEFAULT_RAISE_HOURS: 2,
     /** Hardware range MELCloud accepts for SetHeatFlowTemperatureZone1, °C. Not a preference. */
     FLOW_SETPOINT_MIN_C: 25,
     FLOW_SETPOINT_MAX_C: 60,

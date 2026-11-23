@@ -578,6 +578,14 @@ coasting. **Never switch a user's mode silently.**
   Flow mode at measured flow + 2 °C (cap 45), +2 per run while the room is not rising, back to
   Curve within 0.5 °C of the target. Boosted thermal points carry `flowBoost: true` and are kept
   out of `curveWarming` and cooling stretches.
+- **Live test 2026-11-23** (room 18.5 °C, target 22, outdoor 1-2 °C): Flow mode accepted at 11:25,
+  water 39.5 -> 46 °C peak then held 44 ± 0.5 against a 44 target (raised from 42 at 12:00), power
+  1.3 -> 2.8 kW during the ramp then ~1.6-2 kW, one 5-min defrost. First 0.5 °C room step ~1.5 h
+  in. Two fixes from it: the optimizer pushed the zone target 22 -> 24 (Flow-mode zone writes are
+  never held as inert), so the boost reference is now capped at the comfort-band midpoint; and
+  raises wait `flow_boost_raise_hours` (2) without a new room high instead of one run.
+  The kitchen floor thermostat (844ee58f) reads its own electric floor heating, not room air:
+  +2 °C in 40 min whenever it draws power. Do not use it as a room reference.
 - **Not yet verified live:** whether MELCloud's reply echoes `SetHeatFlowTemperatureZone1`, and
   whether the room setpoint still gates heating in Flow mode. If it does not, a crashed app
   leaves the unit at the last water target until someone switches it back.

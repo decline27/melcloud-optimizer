@@ -16,7 +16,8 @@ const settings: FlowBoostSettings = {
   entryHours: 2,
   stepC: 2,
   maxFlowC: 45,
-  exitMarginC: 0.5
+  exitMarginC: 0.5,
+  raiseHours: 2
 };
 
 // The 2026-11-22 evening: target 22, room 19, curve at 36 °C water, 2 °C outdoor.
@@ -27,8 +28,8 @@ function input(over: Partial<FlowBoostInput> = {}): FlowBoostInput {
     zoneHeating: true,
     roomC: 19,
     zoneTargetC: 22,
-    comfortMinC: 18,
-    comfortMaxC: 23,
+    comfortMinC: 20.5,
+    comfortMaxC: 24,
     measuredFlowC: 36,
     priceExpensive: false,
     minWriteGapMinutes: 30,
@@ -40,9 +41,10 @@ const active = (over: Partial<FlowBoostState> = {}): FlowBoostState => ({
   active: true,
   deficitSinceMs: null,
   startedAtMs: T0 - 2 * HOUR,
-  lastWriteAtMs: T0 - HOUR,
+  lastWriteAtMs: T0 - 3 * HOUR,
   flowTargetC: 38,
-  roomAtLastWriteC: 19,
+  bestRoomC: 19,
+  lastProgressAtMs: T0 - 3 * HOUR,
   ...over
 });
 
@@ -67,7 +69,7 @@ describe('decideFlowBoost: entering', () => {
     const d = decideFlowBoost(input({ nowMs: T0 + 2 * HOUR }), { active: false, deficitSinceMs: T0 }, settings);
     expect(d.action).toBe('enter');
     expect(d.flowTargetC).toBe(38);
-    expect(d.state).toMatchObject({ active: true, flowTargetC: 38, roomAtLastWriteC: 19, lastWriteAtMs: T0 + 2 * HOUR });
+    expect(d.state).toMatchObject({ active: true, flowTargetC: 38, bestRoomC: 19, lastWriteAtMs: T0 + 2 * HOUR, lastProgressAtMs: T0 + 2 * HOUR });
   });
 
   it('resets the clock when the room comes back within the deficit', () => {
@@ -95,7 +97,7 @@ describe('decideFlowBoost: entering', () => {
   });
 
   it('waits out an expensive hour when the room is above the comfort minimum', () => {
-    const d = decideFlowBoost(input({ priceExpensive: true, nowMs: T0 + 3 * HOUR }), { active: false, deficitSinceMs: T0 }, settings);
+    const d = decideFlowBoost(input({ priceExpensive: true, roomC: 20.5, nowMs: T0 + 3 * HOUR }), { active: false, deficitSinceMs: T0 }, settings);
     expect(d.action).toBe('none');
     expect(d.state.deficitSinceMs).toBe(T0);
   });
@@ -114,25 +116,42 @@ describe('decideFlowBoost: entering', () => {
     expect(atCap.action).toBe('none');
   });
 
-  it('measures the deficit against the comfort maximum when the target is above it', () => {
-    const d = decideFlowBoost(input({ zoneTargetC: 26, roomC: 22 }), INITIAL_FLOW_BOOST_STATE, settings);
+  it('caps the reference at the middle of the comfort band when the target is above it', () => {
+    // Band 20.5-24 -> midpoint 22.25. Target 24: room 21 is only 1.25 below the reference.
+    const d = decideFlowBoost(input({ zoneTargetC: 24, roomC: 21 }), INITIAL_FLOW_BOOST_STATE, settings);
     expect(d.action).toBe('none');
     expect(d.state.deficitSinceMs).toBeNull();
   });
 });
 
 describe('decideFlowBoost: while boosting', () => {
-  it('raises one step when the room has not risen since the last write', () => {
+  it('raises one step after raiseHours without a new room high', () => {
     const d = decideFlowBoost(input({ zoneMode: 1 }), active(), settings);
     expect(d.action).toBe('raise');
     expect(d.flowTargetC).toBe(40);
-    expect(d.state).toMatchObject({ active: true, flowTargetC: 40, lastWriteAtMs: T0, roomAtLastWriteC: 19 });
+    expect(d.state).toMatchObject({ active: true, flowTargetC: 40, lastWriteAtMs: T0, bestRoomC: 19, lastProgressAtMs: T0 });
   });
 
-  it('holds while the room is rising', () => {
+  it('does not raise one hour after a write (slow house, 0.5 °C sensor)', () => {
+    const d = decideFlowBoost(input({ zoneMode: 1 }), active({ lastWriteAtMs: T0 - HOUR, lastProgressAtMs: T0 - HOUR }), settings);
+    expect(d.action).toBe('hold');
+  });
+
+  it('holds and records a new room high, restarting the raise clock', () => {
     const d = decideFlowBoost(input({ zoneMode: 1, roomC: 19.5 }), active(), settings);
     expect(d.action).toBe('hold');
-    expect(d.state).toEqual(active());
+    expect(d.state).toMatchObject({ bestRoomC: 19.5, lastProgressAtMs: T0, flowTargetC: 38 });
+
+    const later = decideFlowBoost(input({ zoneMode: 1, roomC: 19.5, nowMs: T0 + HOUR }), d.state, settings);
+    expect(later.action).toBe('hold');
+    const stalled = decideFlowBoost(input({ zoneMode: 1, roomC: 19.5, nowMs: T0 + 2 * HOUR }), d.state, settings);
+    expect(stalled.action).toBe('raise');
+  });
+
+  it('raises after a stall even though the room is above where the boost started', () => {
+    // Live 2026-11-23: 18.5 at entry, 19 later. A stall at 19 must still lead to a raise.
+    const d = decideFlowBoost(input({ zoneMode: 1, roomC: 19 }), active({ bestRoomC: 19, lastProgressAtMs: T0 - 2 * HOUR }), settings);
+    expect(d.action).toBe('raise');
   });
 
   it('holds inside the minimum write gap', () => {
@@ -146,7 +165,7 @@ describe('decideFlowBoost: while boosting', () => {
   });
 
   it('does not raise in an expensive hour above the comfort minimum, and does not exit for price', () => {
-    const d = decideFlowBoost(input({ zoneMode: 1, priceExpensive: true }), active(), settings);
+    const d = decideFlowBoost(input({ zoneMode: 1, priceExpensive: true, roomC: 20.5 }), active({ bestRoomC: 20.5 }), settings);
     expect(d.action).toBe('hold');
   });
 
@@ -154,6 +173,12 @@ describe('decideFlowBoost: while boosting', () => {
     const d = decideFlowBoost(input({ zoneMode: 1, roomC: 21.5 }), active(), settings);
     expect(d.action).toBe('exit');
     expect(d.state).toEqual({ active: false, deficitSinceMs: null });
+  });
+
+  it('exits at the band midpoint even when the optimizer has pushed the target to 24', () => {
+    // Live 2026-11-23: target 22 -> 24 while boosting. Midpoint 22.25, margin 0.5 -> exit at 21.75.
+    expect(decideFlowBoost(input({ zoneMode: 1, zoneTargetC: 24, roomC: 21.5 }), active(), settings).action).not.toBe('exit');
+    expect(decideFlowBoost(input({ zoneMode: 1, zoneTargetC: 24, roomC: 22 }), active(), settings).action).toBe('exit');
   });
 
   it('exits when the optimizer lowers the target to coast', () => {
@@ -185,5 +210,10 @@ describe('parseFlowBoostState', () => {
 
   it('round-trips an active state', () => {
     expect(parseFlowBoostState(JSON.parse(JSON.stringify(active())))).toEqual(active());
+  });
+
+  it('carries over a state saved before bestRoomC existed', () => {
+    const old = { active: true, deficitSinceMs: null, startedAtMs: 1, lastWriteAtMs: 5, flowTargetC: 44, roomAtLastWriteC: 18.5 };
+    expect(parseFlowBoostState(old)).toMatchObject({ active: true, flowTargetC: 44, bestRoomC: 18.5, lastProgressAtMs: 5 });
   });
 });

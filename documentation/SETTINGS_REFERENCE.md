@@ -111,13 +111,14 @@ Read fresh on every optimizer run. State is kept in `flow_boost_state` (not user
 | Setting Key | Default | Range | Description |
 |-------------|---------|-------|-------------|
 | `flow_boost_enabled` | false | bool | Allow the app to switch zone 1 from Curve to Flow mode for more heat |
-| `flow_boost_entry_deficit_c` | 1.5 | 0.5-5°C | Room below the zone target (capped at the comfort max) by this much counts as a deficit |
+| `flow_boost_entry_deficit_c` | 1.5 | 0.5-5°C | Room below the reference by this much counts as a deficit. Reference = zone target, capped at the middle of the comfort band |
 | `flow_boost_entry_hours` | 2 | 1-12 h | The deficit must last this long, with the zone heating, before the boost starts |
 | `flow_boost_step_c` | 2 | 1-5°C | Water temperature added above the curve's measured flow on start, and per raise |
 | `flow_boost_max_flow_c` | 45 | 30-55°C | Highest water temperature the boost sets |
-| `flow_boost_exit_margin_c` | 0.5 | 0-2°C | Back to Curve once the room is within this much of the target |
+| `flow_boost_exit_margin_c` | 0.5 | 0-2°C | Back to Curve once the room is within this much of the reference |
+| `flow_boost_raise_hours` | 2 | 1-6 h | Hours without a new room high before the water goes up another step |
 
-Raises happen at most once per `min_setpoint_change_minutes`, only while the room is not rising.
+Raises need `flow_boost_raise_hours` without a new room high and at least `min_setpoint_change_minutes` since the last write.
 Entering and raising wait out EXPENSIVE / VERY_EXPENSIVE hours unless the room is below the comfort
 minimum. If the zone leaves Flow mode outside the app, the boost is released without a write.
 

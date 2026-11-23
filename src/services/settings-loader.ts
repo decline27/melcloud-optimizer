@@ -239,6 +239,7 @@ export class SettingsLoader {
             stepC: this.getNumber('flow_boost_step_c', d.DEFAULT_STEP_C, { min: 1, max: 5 }),
             maxFlowC: this.getNumber('flow_boost_max_flow_c', d.DEFAULT_MAX_FLOW_C, { min: 30, max: 55 }),
             exitMarginC: this.getNumber('flow_boost_exit_margin_c', d.DEFAULT_EXIT_MARGIN_C, { min: 0, max: 2 }),
+            raiseHours: this.getNumber('flow_boost_raise_hours', d.DEFAULT_RAISE_HOURS, { min: 1, max: 6 }),
         };
     }
 

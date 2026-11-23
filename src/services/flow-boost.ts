@@ -6,12 +6,20 @@
  * MELCloud has no remote curve or curve offset. Flow mode with `SetHeatFlowTemperatureZone1` is
  * the only remote lever on power, so the boost uses it for as short a time as it can:
  *
+ *  The reference temperature is the zone target, but never above the middle of the comfort band.
+ *  The optimizer raises the zone target while the room is cold (in Flow mode those writes are not
+ *  held as no-ops), and following it would keep the boost running far past what the user wants:
+ *  live 2026-11-23 the target went 22 -> 23 -> 24 within two hours of boosting.
+ *
  *  - enter: Curve mode, zone heating, and the room has stayed at least `entryDeficitC` below the
- *    zone target for `entryHours`. The water target starts `stepC` above the curve's measured
+ *    reference for `entryHours`. The water target starts `stepC` above the curve's measured
  *    flow, capped at `maxFlowC`.
- *  - raise: still below the target, the room has not risen since the last write, and at least
- *    `minWriteGapMinutes` have passed. One step per write, never above `maxFlowC`.
- *  - exit: the room is within `exitMarginC` of the target, or the user turned the boost off.
+ *  - raise: still below the reference, the room has made no new high for `raiseHours` (since the
+ *    last write or the last rise, whichever is later), and at least `minWriteGapMinutes` have
+ *    passed. One step per write, never above `maxFlowC`. A slow house with a 0.5 °C sensor shows
+ *    nothing for an hour or more after a change, so one hour was too short (live 2026-11-23:
+ *    first 0.5 °C step 1.5 h after entering).
+ *  - exit: the room is within `exitMarginC` of the reference, or the user turned the boost off.
  *    The zone goes back to Curve mode.
  *  - release: the zone left Flow mode without the app (the user changed it). Forget the boost
  *    and write nothing; the user's choice wins.
@@ -33,6 +41,8 @@ export interface FlowBoostSettings {
   stepC: number;
   maxFlowC: number;
   exitMarginC: number;
+  /** Hours without a new room high before the water is raised another step. */
+  raiseHours: number;
 }
 
 export interface FlowBoostState {
@@ -42,7 +52,10 @@ export interface FlowBoostState {
   startedAtMs?: number;
   lastWriteAtMs?: number;
   flowTargetC?: number;
-  roomAtLastWriteC?: number;
+  /** Highest room temperature seen since the last write, °C. */
+  bestRoomC?: number;
+  /** When `bestRoomC` was last raised (or the last write, if later), ms. */
+  lastProgressAtMs?: number;
 }
 
 export interface FlowBoostInput {
@@ -86,7 +99,9 @@ export function parseFlowBoostState(raw: unknown): FlowBoostState {
       startedAtMs: num(r.startedAtMs),
       lastWriteAtMs: num(r.lastWriteAtMs),
       flowTargetC: num(r.flowTargetC),
-      roomAtLastWriteC: num(r.roomAtLastWriteC)
+      // roomAtLastWriteC: field name before 2026-11-23, read so a running boost carries over.
+      bestRoomC: num(r.bestRoomC) ?? num(r.roomAtLastWriteC),
+      lastProgressAtMs: num(r.lastProgressAtMs) ?? num(r.lastWriteAtMs)
     } : {})
   };
 }
@@ -102,7 +117,8 @@ export function decideFlowBoost(
   settings: FlowBoostSettings
 ): FlowBoostDecision {
   const { nowMs, roomC, priceExpensive } = input;
-  const referenceC = Math.min(input.zoneTargetC, input.comfortMaxC);
+  const bandMidC = (input.comfortMinC + input.comfortMaxC) / 2;
+  const referenceC = Math.min(input.zoneTargetC, bandMidC);
   const deficitC = referenceC - roomC;
   const belowComfortMin = roomC < input.comfortMinC;
   const fmt = (v: number) => v.toFixed(1);
@@ -131,30 +147,39 @@ export function decideFlowBoost(
       };
     }
     const flowTargetC = previous.flowTargetC as number;
-    const sinceWriteMin = previous.lastWriteAtMs ? (nowMs - previous.lastWriteAtMs) / 60000 : Infinity;
-    if (sinceWriteMin < input.minWriteGapMinutes) {
-      return { action: 'hold', reason: `Holding ${flowTargetC}°C water: last write ${sinceWriteMin.toFixed(0)} min ago`, state: previous };
-    }
-    const rising = previous.roomAtLastWriteC !== undefined && roomC > previous.roomAtLastWriteC;
-    if (rising) {
+    // A new room high is progress: remember it and give the current water target more time.
+    const progressed = previous.bestRoomC === undefined || roomC > previous.bestRoomC;
+    const tracked: FlowBoostState = progressed
+      ? { ...previous, bestRoomC: roomC, lastProgressAtMs: nowMs }
+      : previous;
+    if (progressed) {
       return {
         action: 'hold',
-        reason: `Holding ${flowTargetC}°C water: room rising (${fmt(previous.roomAtLastWriteC as number)} -> ${fmt(roomC)}°C)`,
-        state: previous
+        reason: `Holding ${flowTargetC}°C water: room rising (${previous.bestRoomC !== undefined ? fmt(previous.bestRoomC) + ' -> ' : ''}${fmt(roomC)}°C)`,
+        state: tracked
+      };
+    }
+    const sinceWriteMin = previous.lastWriteAtMs ? (nowMs - previous.lastWriteAtMs) / 60000 : Infinity;
+    const sinceProgressH = (nowMs - Math.max(previous.lastWriteAtMs ?? 0, previous.lastProgressAtMs ?? 0)) / 3600000;
+    if (sinceWriteMin < input.minWriteGapMinutes || sinceProgressH < settings.raiseHours) {
+      return {
+        action: 'hold',
+        reason: `Holding ${flowTargetC}°C water: no new room high for ${sinceProgressH.toFixed(1)} h (raise after ${settings.raiseHours} h)`,
+        state: tracked
       };
     }
     if (priceExpensive && !belowComfortMin) {
-      return { action: 'hold', reason: `Holding ${flowTargetC}°C water: expensive hour and room above the comfort minimum`, state: previous };
+      return { action: 'hold', reason: `Holding ${flowTargetC}°C water: expensive hour and room above the comfort minimum`, state: tracked };
     }
     const next = clampFlow(flowTargetC + settings.stepC, settings.maxFlowC);
     if (next <= flowTargetC) {
-      return { action: 'hold', reason: `Holding ${flowTargetC}°C water: at the ${settings.maxFlowC}°C cap`, state: previous };
+      return { action: 'hold', reason: `Holding ${flowTargetC}°C water: at the ${settings.maxFlowC}°C cap`, state: tracked };
     }
     return {
       action: 'raise',
       flowTargetC: next,
-      reason: `Room ${fmt(roomC)}°C not rising, ${fmt(deficitC)}°C below target; water ${flowTargetC} -> ${next}°C`,
-      state: { ...previous, flowTargetC: next, lastWriteAtMs: nowMs, roomAtLastWriteC: roomC }
+      reason: `Room ${fmt(roomC)}°C no new high for ${sinceProgressH.toFixed(1)} h, ${fmt(deficitC)}°C below target; water ${flowTargetC} -> ${next}°C`,
+      state: { ...previous, flowTargetC: next, lastWriteAtMs: nowMs, bestRoomC: roomC, lastProgressAtMs: nowMs }
     };
   }
 
@@ -207,7 +232,8 @@ export function decideFlowBoost(
       startedAtMs: nowMs,
       lastWriteAtMs: nowMs,
       flowTargetC: target,
-      roomAtLastWriteC: roomC
+      bestRoomC: roomC,
+      lastProgressAtMs: nowMs
     }
   };
 }
