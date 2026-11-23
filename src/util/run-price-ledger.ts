@@ -78,6 +78,9 @@ export interface LedgerHour {
   indoorSum?: number;
   outdoorSum?: number;
   tempSamples?: number;
+  /** Sum and count of the heat pump's power readings (W) from the polls, for the hourly mean. */
+  powerWSum?: number;
+  powerSamples?: number;
 }
 
 export interface RunPriceLedger {
@@ -193,7 +196,8 @@ export function recordRunSample(
   nowMs: number,
   running: boolean,
   indoorC?: number | null,
-  outdoorC?: number | null
+  outdoorC?: number | null,
+  powerW?: number | null
 ): void {
   const ledger = readLedger(settings);
   const key = String(hourStartMs(nowMs));
@@ -203,6 +207,10 @@ export function recordRunSample(
     next.indoorSum = (hour.indoorSum ?? 0) + (indoorC as number);
     next.outdoorSum = (hour.outdoorSum ?? 0) + (outdoorC as number);
     next.tempSamples = (hour.tempSamples ?? 0) + 1;
+  }
+  if (Number.isFinite(powerW) && (powerW as number) >= 0) {
+    next.powerWSum = (hour.powerWSum ?? 0) + (powerW as number);
+    next.powerSamples = (hour.powerSamples ?? 0) + 1;
   }
   ledger.hours[key] = next;
   writeLedger(settings, ledger, nowMs);
@@ -348,4 +356,49 @@ export function computeRunPriceSavings(
 
 export function readRunPriceLedger(settings: SettingsLike): RunPriceLedger {
   return readLedger(settings);
+}
+
+export interface EnergyWindow {
+  /** Energy over the window from the hourly mean power, kWh. Hours without power samples are skipped. */
+  energyKWh: number;
+  /** That energy priced at each hour's recorded price. Hours without a price are left out. */
+  cost: number;
+  /** Hours of the window covered by power samples. */
+  coveredHours: number;
+  /** Mean power over the covered hours, W. Null when nothing is covered. */
+  meanPowerW: number | null;
+  /** Energy in covered hours that had no recorded price, kWh (not in `cost`). */
+  unpricedKWh: number;
+}
+
+/**
+ * Energy and cost of the heat pump between `fromMs` and `toMs`, from the hourly mean power the
+ * polls recorded. Partial hours at either end count in proportion. The power is what the device
+ * publishes (house-meter calibrated W/Hz when available, else the MELCloud day-total model), so
+ * this is an estimate, not a meter reading.
+ */
+export function summarizeEnergyWindow(ledger: RunPriceLedger, fromMs: number, toMs: number): EnergyWindow {
+  let energyKWh = 0;
+  let cost = 0;
+  let coveredHours = 0;
+  let unpricedKWh = 0;
+  if (!(toMs > fromMs)) return { energyKWh, cost, coveredHours, meanPowerW: null, unpricedKWh };
+  for (let start = hourStartMs(fromMs); start < toMs; start += HOUR_MS) {
+    const hour = ledger.hours[String(start)];
+    if (!hour || !hour.powerSamples) continue;
+    const overlap = (Math.min(toMs, start + HOUR_MS) - Math.max(fromMs, start)) / HOUR_MS;
+    if (overlap <= 0) continue;
+    const kWh = ((hour.powerWSum as number) / hour.powerSamples / 1000) * overlap;
+    energyKWh += kWh;
+    coveredHours += overlap;
+    if (Number.isFinite(hour.price)) cost += kWh * (hour.price as number);
+    else unpricedKWh += kWh;
+  }
+  return {
+    energyKWh,
+    cost,
+    coveredHours,
+    meanPowerW: coveredHours > 0 ? (energyKWh / coveredHours) * 1000 : null,
+    unpricedKWh
+  };
 }

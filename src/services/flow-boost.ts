@@ -56,6 +56,8 @@ export interface FlowBoostState {
   bestRoomC?: number;
   /** When `bestRoomC` was last raised (or the last write, if later), ms. */
   lastProgressAtMs?: number;
+  /** Mean heat pump power in the hours before the boost, W: the baseline for its extra cost. */
+  preBoostPowerW?: number;
 }
 
 export interface FlowBoostInput {
@@ -101,7 +103,8 @@ export function parseFlowBoostState(raw: unknown): FlowBoostState {
       flowTargetC: num(r.flowTargetC),
       // roomAtLastWriteC: field name before 2026-11-23, read so a running boost carries over.
       bestRoomC: num(r.bestRoomC) ?? num(r.roomAtLastWriteC),
-      lastProgressAtMs: num(r.lastProgressAtMs) ?? num(r.lastWriteAtMs)
+      lastProgressAtMs: num(r.lastProgressAtMs) ?? num(r.lastWriteAtMs),
+      ...(num(r.preBoostPowerW) !== undefined ? { preBoostPowerW: num(r.preBoostPowerW) } : {})
     } : {})
   };
 }
@@ -236,4 +239,33 @@ export function decideFlowBoost(
       lastProgressAtMs: nowMs
     }
   };
+}
+
+export interface FlowBoostCost {
+  hours: number;
+  energyKWh: number;
+  cost: number;
+  /** Energy above the pre-boost mean power over the same hours, kWh. Null without a baseline. */
+  extraKWh: number | null;
+  /** Extra energy priced at the boost's mean price. Null without a baseline. */
+  extraCost: number | null;
+}
+
+/**
+ * The boost's own energy and cost, and what it used above the pre-boost power. The baseline is
+ * the curve's mean power in the hours before the boost: a rough counterfactual (the curve would
+ * have drawn more as the evening got colder), so the extra is an estimate.
+ */
+export function flowBoostCost(
+  window: { energyKWh: number; cost: number; coveredHours: number; unpricedKWh: number },
+  preBoostPowerW: number | undefined
+): FlowBoostCost {
+  const { energyKWh, cost, coveredHours } = window;
+  if (preBoostPowerW === undefined || !Number.isFinite(preBoostPowerW) || coveredHours <= 0) {
+    return { hours: coveredHours, energyKWh, cost, extraKWh: null, extraCost: null };
+  }
+  const extraKWh = energyKWh - (preBoostPowerW / 1000) * coveredHours;
+  const pricedKWh = energyKWh - window.unpricedKWh;
+  const meanPrice = pricedKWh > 0 ? cost / pricedKWh : 0;
+  return { hours: coveredHours, energyKWh, cost, extraKWh, extraCost: extraKWh * meanPrice };
 }

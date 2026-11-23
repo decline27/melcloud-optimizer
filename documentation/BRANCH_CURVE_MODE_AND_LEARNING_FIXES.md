@@ -586,6 +586,14 @@ coasting. **Never switch a user's mode silently.**
   raises wait `flow_boost_raise_hours` (2) without a new room high instead of one run.
   The kitchen floor thermostat (844ee58f) reads its own electric floor heating, not room air:
   +2 °C in 40 min whenever it draws power. Do not use it as a room reference.
+- Boost cost: each poll now stores the published heat pump power in the run-price ledger
+  (`powerWSum`/`powerSamples`); `summarizeEnergyWindow` prices it per hour. On entry the boost keeps
+  the mean power of the 3 h before (`preBoostPowerW`) as its baseline; every run logs the boost's
+  kWh/cost and the extra over that baseline, the end notice includes it, and
+  `flow_boost_last_summary` keeps the last finished boost. The power is the device's model
+  (house-meter-calibrated W/Hz when available), so these are estimates. Hand count for the
+  2026-11-23 test: 11:25-14:00 used 4.57 kWh (14.9 SEK) vs 1.28 kW on the curve before, about
+  +1.3 kWh / +4 SEK; steady state about +0.3 kW.
 - **Not yet verified live:** whether MELCloud's reply echoes `SetHeatFlowTemperatureZone1`, and
   whether the room setpoint still gates heating in Flow mode. If it does not, a crashed app
   leaves the unit at the last water target until someone switches it back.

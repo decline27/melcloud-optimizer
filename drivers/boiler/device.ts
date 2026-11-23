@@ -1437,12 +1437,17 @@ module.exports = class BoilerDevice extends Homey.Device {
           const running = compressorHz !== null
             ? compressorHz > 0
             : isRunningOperationMode(deviceState.OperationMode);
+          // Power as just published by sampleCompressor (null without a frequency reading).
+          const powerW = compressorHz !== null && this.hasCapability('measure_power')
+            ? Number(this.getCapabilityValue('measure_power'))
+            : null;
           recordRunSample(
             this.homey.settings,
             Date.now(),
             running,
             Number.isFinite(room) && room > -39 ? room : null,
-            Number.isFinite(outdoor) && outdoor > -39 ? outdoor : null
+            Number.isFinite(outdoor) && outdoor > -39 ? outdoor : null,
+            Number.isFinite(powerW) ? powerW : null
           );
         } catch (ledgerErr) {
           this.logger.error('Failed to record run sample', ledgerErr as Error);

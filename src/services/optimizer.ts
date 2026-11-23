@@ -47,10 +47,15 @@ import { AdaptiveParametersLearner, LearnedControlParameters } from './adaptive-
 import { COMFORT_CONSTANTS } from '../constants';
 import { resolvePriceThresholds } from './price-classifier';
 import { isRoomTargetMode, describeZoneMode, isThermostatChangeInert, getZoneOperationalState, ZoneOperationMode } from '../util/zone-mode';
-import { decideFlowBoost, parseFlowBoostState, FlowBoostDecision } from './flow-boost';
+import { decideFlowBoost, parseFlowBoostState, flowBoostCost, FlowBoostDecision, FlowBoostCost } from './flow-boost';
+import { readRunPriceLedger, summarizeEnergyWindow } from '../util/run-price-ledger';
 
 /** Homey setting holding the flow boost state (FlowBoostState). */
 const FLOW_BOOST_STATE_KEY = 'flow_boost_state';
+/** Homey setting holding the cost summary of the last finished boost. */
+const FLOW_BOOST_LAST_SUMMARY_KEY = 'flow_boost_last_summary';
+/** Hours before a boost whose mean power is its cost baseline. */
+const FLOW_BOOST_BASELINE_HOURS = 3;
 
 // Removed: DEFAULT_HOT_WATER_PEAK_HOURS now comes from HotWaterUsageLearner
 const MIN_SAVINGS_FOR_LEARNING = 0.05; // Minimum savings (SEK-equivalent) to trigger learning on no-change path
@@ -2695,8 +2700,31 @@ export class Optimizer {
         minWriteGapMinutes: this.minSetpointChangeMinutes
       }, previous, settings);
 
+      // Cost of the boost so far (active, or ending now) from the power the polls recorded.
+      const nowMs = Date.now();
+      let cost: FlowBoostCost | null = null;
+      if (previous.active && previous.startedAtMs !== undefined) {
+        const window = summarizeEnergyWindow(readRunPriceLedger(this.homey.settings), previous.startedAtMs, nowMs);
+        cost = flowBoostCost(window, previous.preBoostPowerW);
+      }
+      if (decision.action === 'enter') {
+        const before = summarizeEnergyWindow(
+          readRunPriceLedger(this.homey.settings), nowMs - FLOW_BOOST_BASELINE_HOURS * 3600000, nowMs);
+        if (before.meanPowerW !== null && before.coveredHours >= 1) {
+          decision.state.preBoostPowerW = Math.round(before.meanPowerW);
+        }
+      }
+      const currency = inputs.priceData.currencyCode ?? '';
+      const costText = cost && cost.hours > 0
+        ? ` Used ${cost.energyKWh.toFixed(1)} kWh (${cost.cost.toFixed(1)} ${currency}) over ${cost.hours.toFixed(1)} h` +
+          (cost.extraKWh !== null && cost.extraCost !== null
+            ? `, about ${cost.extraKWh.toFixed(1)} kWh (${cost.extraCost.toFixed(1)} ${currency}) more than the ${FLOW_BOOST_BASELINE_HOURS} h before.`
+            : '.')
+        : '';
+
       logger('flow_boost.decision', {
         action: decision.action,
+        cost,
         reason: decision.reason,
         flowTargetC: decision.flowTargetC ?? decision.state.flowTargetC ?? null,
         roomC: inputs.currentTemp,
@@ -2726,12 +2754,20 @@ export class Optimizer {
 
       this.homey.settings.set(FLOW_BOOST_STATE_KEY, decision.state);
       if (decision.action !== 'none' && decision.action !== 'hold') {
-        this.logger.log(`Flow boost ${decision.action}: ${decision.reason}`);
+        this.logger.log(`Flow boost ${decision.action}: ${decision.reason}${costText}`);
+      }
+      if ((decision.action === 'exit' || decision.action === 'release') && cost && previous.startedAtMs !== undefined) {
+        this.homey.settings.set(FLOW_BOOST_LAST_SUMMARY_KEY, {
+          startedAtMs: previous.startedAtMs,
+          endedAtMs: nowMs,
+          ...cost,
+          currency
+        });
       }
       if (decision.action === 'enter' || decision.action === 'exit' || decision.action === 'release') {
         const title = decision.action === 'enter' ? 'Flow boost started' : decision.action === 'exit' ? 'Flow boost ended' : 'Flow boost released';
         try {
-          await this.homey.notifications?.createNotification({ excerpt: `${title}: ${decision.reason}` });
+          await this.homey.notifications?.createNotification({ excerpt: `${title}: ${decision.reason}${decision.action === 'enter' ? '' : costText}` });
         } catch (error) {
           this.logger.warn('Could not post the flow boost notice', {
             error: error instanceof Error ? error.message : String(error)
