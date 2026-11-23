@@ -34,6 +34,7 @@ function simulateHouse(hours: number, k: number, m: number, plan: (h: number) =>
       outdoorSum: outdoorC * polls,
       tempSamples: polls,
       heatPolls,
+      trackedPolls: polls,
       // Compressor-on water runs 2 °C above the circulating mean (it cools between runs).
       ...(heatPolls > 0 ? { flowSum: flowC * heatPolls, flowSamples: heatPolls, runFlowSum: (flowC + 2) * heatPolls, runFlowSamples: heatPolls } : {})
     };
@@ -69,7 +70,7 @@ describe('ledger space-heating fields', () => {
     recordRunSample(settings, T0 + 3, true, 19, 2, 1500, null); // hot water run
     recordRunSample(settings, T0 + 4, false, 19, 2, 0, null);
     const hour = readRunPriceLedger(settings).hours[String(T0)];
-    expect(hour).toMatchObject({ run: 3, total: 5, heatPolls: 3, flowSum: 105, flowSamples: 3, runFlowSum: 74, runFlowSamples: 2 });
+    expect(hour).toMatchObject({ run: 3, total: 5, heatPolls: 3, trackedPolls: 5, flowSum: 105, flowSamples: 3, runFlowSum: 74, runFlowSamples: 2 });
   });
 
   it('leaves the fields out for callers that do not track space heating', () => {
@@ -87,6 +88,13 @@ describe('extractObservations', () => {
     // Now in hour 8: hours 1..6 have both neighbours finished; 1-3 touch the hour without data.
     const obs = extractObservations(ledger, null, T0 + 8 * HOUR + 10);
     expect(obs.map(o => (o.startMs - T0) / HOUR)).toEqual([4, 5, 6]);
+  });
+
+  it('skips an hour where some polls predate zone-heating tracking (app update mid-hour)', () => {
+    const ledger = simulateHouse(8, 0.8, 20, varied);
+    ledger.hours[String(T0 + 5 * HOUR)].trackedPolls = 8;
+    const obs = extractObservations(ledger, null, T0 + 8 * HOUR + 10);
+    expect(obs.map(o => (o.startMs - T0) / HOUR)).toEqual([1, 2, 3]);
   });
 
   it('skips mild hours where heat loss is too small to learn from', () => {

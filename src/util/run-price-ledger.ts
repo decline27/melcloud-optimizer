@@ -87,6 +87,11 @@ export interface LedgerHour {
    * about 38 to 30 °C in the 25 min after a stop, still 11-15 °C above the room.
    */
   heatPolls?: number;
+  /**
+   * Polls whose caller tracked zone heating (heating or not). An hour is only complete for the
+   * shadow curve when this equals `total`; an hour spanning an app update has fewer.
+   */
+  trackedPolls?: number;
   /** Sum and count of the flow (water) temperature on those polls: the heat the zone received. */
   flowSum?: number;
   flowSamples?: number;
@@ -230,6 +235,7 @@ export function recordRunSample(
   // null = polled, not space heating; undefined = a caller that does not track it.
   if (spaceHeating !== undefined) {
     next.heatPolls = (hour.heatPolls ?? 0) + (spaceHeating ? 1 : 0);
+    next.trackedPolls = (hour.trackedPolls ?? 0) + 1;
     if (spaceHeating && Number.isFinite(spaceHeating.flowC)) {
       next.flowSum = (hour.flowSum ?? 0) + (spaceHeating.flowC as number);
       next.flowSamples = (hour.flowSamples ?? 0) + 1;

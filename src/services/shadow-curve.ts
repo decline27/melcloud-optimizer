@@ -158,8 +158,9 @@ interface HourData {
 function hourData(hour: LedgerHour | undefined): HourData | null {
   if (!hour || !(hour.tempSamples && hour.tempSamples > 0)) return null;
   if (hour.total < SHADOW_CURVE_CONSTANTS.MIN_POLLS_PER_HOUR) return null;
-  // Hours recorded before the ledger tracked space heating carry no heating data at all.
-  if (hour.heatPolls === undefined) return null;
+  // Every poll of the hour must have tracked zone heating: an hour spanning the update that
+  // added it (live 2026-11-23: 4 untracked + 2 tracked polls) would read as a third of the duty.
+  if (hour.heatPolls === undefined || hour.trackedPolls !== hour.total) return null;
   const roomC = (hour.indoorSum as number) / hour.tempSamples;
   const outdoorC = (hour.outdoorSum as number) / hour.tempSamples;
   const duty = hour.heatPolls / hour.total;
