@@ -2718,13 +2718,20 @@ export class Optimizer {
           decision.state.preBoostPowerW = Math.round(before.meanPowerW);
         }
       }
-      const currency = inputs.priceData.currencyCode ?? '';
+      const settingsCurrency = this.homey.settings.get('currency');
+      const currency = inputs.priceData.currencyCode || (typeof settingsCurrency === 'string' ? settingsCurrency : '');
+      const boostHours = previous.startedAtMs !== undefined ? (nowMs - previous.startedAtMs) / 3600000 : null;
+      // Power is only recorded since an update, so the measured hours can be fewer than the boost.
+      const measuredSpan = cost && boostHours !== null && boostHours - cost.hours > 0.25
+        ? `${cost.hours.toFixed(1)} of the ${boostHours.toFixed(1)} h boost (power measured)`
+        : `${(cost?.hours ?? 0).toFixed(1)} h`;
       const costText = cost && cost.hours > 0
-        ? ` Used ${cost.energyKWh.toFixed(1)} kWh (${cost.cost.toFixed(1)} ${currency}) over ${cost.hours.toFixed(1)} h` +
+        ? ` Used ${cost.energyKWh.toFixed(1)} kWh (${cost.cost.toFixed(1)}${currency ? ` ${currency}` : ''}) over ${measuredSpan}` +
           (cost.extraKWh !== null && cost.extraCost !== null
-            ? `, about ${cost.extraKWh.toFixed(1)} kWh (${cost.extraCost.toFixed(1)} ${currency}) more than the ${FLOW_BOOST_BASELINE_HOURS} h before.`
+            ? `, about ${cost.extraKWh.toFixed(1)} kWh (${cost.extraCost.toFixed(1)}${currency ? ` ${currency}` : ''}) more than the ${FLOW_BOOST_BASELINE_HOURS} h before.`
             : '.')
         : '';
+      const reasonText = /[.!?]$/.test(decision.reason) ? decision.reason : `${decision.reason}.`;
 
       logger('flow_boost.decision', {
         action: decision.action,
@@ -2758,7 +2765,7 @@ export class Optimizer {
 
       this.homey.settings.set(FLOW_BOOST_STATE_KEY, decision.state);
       if (decision.action !== 'none' && decision.action !== 'hold') {
-        this.logger.log(`Flow boost ${decision.action}: ${decision.reason}${costText}`);
+        this.logger.log(`Flow boost ${decision.action}: ${reasonText}${costText}`);
       }
       if ((decision.action === 'exit' || decision.action === 'release') && cost && previous.startedAtMs !== undefined) {
         this.homey.settings.set(FLOW_BOOST_LAST_SUMMARY_KEY, {
@@ -2771,7 +2778,7 @@ export class Optimizer {
       if (decision.action === 'enter' || decision.action === 'exit' || decision.action === 'release') {
         const title = decision.action === 'enter' ? 'Flow boost started' : decision.action === 'exit' ? 'Flow boost ended' : 'Flow boost released';
         try {
-          await this.homey.notifications?.createNotification({ excerpt: `${title}: ${decision.reason}${decision.action === 'enter' ? '' : costText}` });
+          await this.homey.notifications?.createNotification({ excerpt: `${title}: ${reasonText}${decision.action === 'enter' ? '' : costText}` });
         } catch (error) {
           this.logger.warn('Could not post the flow boost notice', {
             error: error instanceof Error ? error.message : String(error)
