@@ -672,7 +672,8 @@ export class ThermalModelService {
         targetTemperature,
         heatingActive,
         weatherConditions,
-        ...(typeof dataPoint.roomTargetMode === 'boolean' ? { roomTargetMode: dataPoint.roomTargetMode } : {})
+        ...(typeof dataPoint.roomTargetMode === 'boolean' ? { roomTargetMode: dataPoint.roomTargetMode } : {}),
+        ...(dataPoint.flowBoost === true ? { flowBoost: true } : {})
       };
 
       // Add to collector

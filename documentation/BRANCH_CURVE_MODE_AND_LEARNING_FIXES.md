@@ -567,6 +567,21 @@ coasting. **Never switch a user's mode silently.**
   the inert check needs the room that far above the larger target before calling it a no-op. Room
   mode keeps 0.5. With the pump off the house cooled ~0.1 °C/h (11-07: 22.0 → 21.5 in 5 h at 5–6 °C).
 
+**2026-11-23 (branch `feature/flow-boost`, rollback tag `pre-flow-boost` on main):**
+- 2026-11-22: target 22 °C held for 26 h while the room fell 21.5 → 18.5 °C at 1–4 °C outdoor. The
+  curve held the water at 35–37 °C, the compressor ran 73 % of the time at a flat ~970 W and cycled
+  off: limited by the curve, not capacity. The setpoint gate was already open, so nothing the app
+  could write added heat. The owner raised the curve +3 at the controller on 11-23 (flow 39 °C,
+  run share 90 %, ~1.6 kW within two hours).
+- Flow boost (`src/services/flow-boost.ts`, `MelCloudApi.setHeatFlowTemperature`, flag
+  `0x1000000000000`): opt-in. Curve mode, zone heating, room ≥ 1.5 °C under the target for 2 h →
+  Flow mode at measured flow + 2 °C (cap 45), +2 per run while the room is not rising, back to
+  Curve within 0.5 °C of the target. Boosted thermal points carry `flowBoost: true` and are kept
+  out of `curveWarming` and cooling stretches.
+- **Not yet verified live:** whether MELCloud's reply echoes `SetHeatFlowTemperatureZone1`, and
+  whether the room setpoint still gates heating in Flow mode. If it does not, a crashed app
+  leaves the unit at the last water target until someone switches it back.
+
 **Phase 5 — COP weighting.** `delivered_price / COP(forecast_ambient)`. A curve already exists at
 `data/cop_curve.csv` (keyed by `temp_out_c, delta_c`) with a bilinear interpolator in
 `simulate.ts`, but it is never loaded at runtime. Guard the division — EMHASS has a live COP

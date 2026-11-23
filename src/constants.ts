@@ -126,6 +126,34 @@ export const POWER_CALIBRATION_CONSTANTS = {
     RETENTION_DAYS: 21,
 };
 
+/**
+ * Flow boost: a Curve-mode house whose curve cannot reach the room target gets more heat by
+ * switching zone 1 to Flow mode with a capped water temperature, and back to Curve once the room
+ * has recovered. MELCloud cannot change the curve itself (no remote curve or offset), so Flow
+ * mode is the only remote way to deliver more heat. Every value below is a default for a user
+ * setting; the optimizer reads the live values through SettingsLoader.loadFlowBoostSettings.
+ *
+ * Measured 2026-11-22: target 22 °C, room fell 21.5 -> 18.5 °C over 26 h at 2-4 °C outdoor while
+ * the curve held the water at 35-37 °C and the compressor ran only 73 % of the time.
+ */
+export const FLOW_BOOST_CONSTANTS = {
+    /** Off unless the user turns it on: it overrides the user's chosen Curve mode. */
+    DEFAULT_ENABLED: false,
+    /** Room below the zone target by at least this much counts as a deficit, °C. */
+    DEFAULT_ENTRY_DEFICIT_C: 1.5,
+    /** The deficit must last this long, with the zone heating, before the boost starts, hours. */
+    DEFAULT_ENTRY_HOURS: 2,
+    /** Water temperature added above the curve's measured flow on entry, and per raise, °C. */
+    DEFAULT_STEP_C: 2,
+    /** Highest water temperature the boost ever sets, °C. */
+    DEFAULT_MAX_FLOW_C: 45,
+    /** The boost ends once the room is within this much of the zone target, °C. */
+    DEFAULT_EXIT_MARGIN_C: 0.5,
+    /** Hardware range MELCloud accepts for SetHeatFlowTemperatureZone1, °C. Not a preference. */
+    FLOW_SETPOINT_MIN_C: 25,
+    FLOW_SETPOINT_MAX_C: 60,
+};
+
 export const OPTIMIZATION_CONSTANTS = {
     MIN_SAVINGS_FOR_LEARNING: 0.05, // NOK/EUR etc
     MAX_RECONNECT_ATTEMPTS: 3,

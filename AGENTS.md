@@ -26,6 +26,13 @@ SetHeatFlowTemperatureZone1: flowTemp
 
 This preserves COP (efficiency) and aligns with Mitsubishi's control logic.
 
+**One exception: flow boost** (`src/services/flow-boost.ts`, branch `feature/flow-boost`, opt-in via
+`flow_boost_enabled`, off by default). In Curve mode MELCloud cannot change the curve, so when the
+room stays well below the target with the zone already heating, the app may switch zone 1 to Flow
+mode with a capped `SetHeatFlowTemperatureZone1` and must switch back to Curve once the room
+recovers. It never boosts from Room mode, never above the user's cap, and releases without writing
+if the user changes the mode. Do not widen this into general flow control without the owner's yes.
+
 ### 2. Safety Constraints (Never Bypass)
 
 These constraints are **user-configurable** via the settings page. Always read them from settings:
@@ -144,7 +151,7 @@ The points most likely to bite:
 1. ❌ Bypass constraint manager for "urgent" changes
 2. ❌ Store unbounded arrays in settings (use TTL/caps)
 3. ❌ Call MELCloud API without circuit breaker
-4. ❌ Force flow temperature as primary control
+4. ❌ Force flow temperature as primary control (flow boost is a bounded, temporary exception — see Critical Rule 1)
 5. ❌ Ignore COP when planning heating strategy
 6. ❌ Exceed comfort band limits to save money
 7. ❌ **Hardcode any values** - temperatures, thresholds, timeouts, etc. must come from user settings or learned state

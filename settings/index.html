@@ -478,6 +478,39 @@
         </div>
       </div>
       <div class="homey-form-group">
+        <label class="homey-form-checkbox">
+          <input type="checkbox" id="flow_boost_enabled" />
+          <span>Flow boost when the curve cannot keep up (Curve mode)</span>
+        </label>
+        <p class="homey-form-helper">MELCloud cannot change the heating curve remotely. With this on, when the room stays well below the target while the heat pump is already heating, the app switches zone 1 to Flow mode with a hotter water temperature (never above the cap), raises it step by step while the room is not warming, and switches back to Curve mode once the room is close to the target. Waits out expensive hours unless the room is below your comfort minimum.</p>
+        <div class="homey-form-row">
+          <div class="homey-form-col">
+            <label class="homey-form-label" for="flow_boost_entry_deficit_c">Start when room is below target by (°C)</label>
+            <input class="homey-form-input" id="flow_boost_entry_deficit_c" type="number" min="0.5" max="5" step="0.5" value="1.5" />
+          </div>
+          <div class="homey-form-col">
+            <label class="homey-form-label" for="flow_boost_entry_hours">…for at least (hours)</label>
+            <input class="homey-form-input" id="flow_boost_entry_hours" type="number" min="1" max="12" step="1" value="2" />
+          </div>
+          <div class="homey-form-col">
+            <label class="homey-form-label" for="flow_boost_exit_margin_c">Stop when room is within (°C)</label>
+            <input class="homey-form-input" id="flow_boost_exit_margin_c" type="number" min="0" max="2" step="0.5" value="0.5" />
+          </div>
+        </div>
+        <div class="homey-form-row">
+          <div class="homey-form-col">
+            <label class="homey-form-label" for="flow_boost_step_c">Water step (°C)</label>
+            <input class="homey-form-input" id="flow_boost_step_c" type="number" min="1" max="5" step="1" value="2" />
+            <p class="homey-form-helper">Added above the curve's water temperature on start, and per hourly raise.</p>
+          </div>
+          <div class="homey-form-col">
+            <label class="homey-form-label" for="flow_boost_max_flow_c">Max water temperature (°C)</label>
+            <input class="homey-form-input" id="flow_boost_max_flow_c" type="number" min="30" max="55" step="1" value="45" />
+            <p class="homey-form-helper">Hotter water lowers efficiency (about 2–3 % per °C). Keep this at what your radiators or floor need.</p>
+          </div>
+        </div>
+      </div>
+      <div class="homey-form-group">
         <label class="homey-form-label" for="preheat_cheap_percentile">Cheap percentile (0–1)</label>
         <input class="homey-form-input" id="preheat_cheap_percentile" type="number" min="0.05" max="0.5" step="0.05" value="0.25" />
         <p class="homey-form-helper">Hours in the cheapest share of the coming day count as cheap (preheating allowed); the same share of the most expensive hours count as expensive (heating pauses while the room is above your comfort minimum). In Curve mode, preheating can only store as much heat as the curve gives at the current outdoor temperature (learned over time).</p>
@@ -912,6 +945,14 @@
        * single source in code) and later improvements to it reach the user. Values that equal the
        * default are treated as Automatic, which also migrates users whose page saved every field.
        */
+      // Flow boost numeric settings; ranges match SettingsLoader.loadFlowBoostSettings.
+      const FLOW_BOOST_FIELDS = [
+        { key: 'flow_boost_entry_deficit_c', min: 0.5, max: 5, label: 'flow boost start deficit' },
+        { key: 'flow_boost_entry_hours', min: 1, max: 12, label: 'flow boost start delay' },
+        { key: 'flow_boost_exit_margin_c', min: 0, max: 2, label: 'flow boost stop margin' },
+        { key: 'flow_boost_step_c', min: 1, max: 5, label: 'flow boost water step' },
+        { key: 'flow_boost_max_flow_c', min: 30, max: 55, label: 'flow boost max water temperature' },
+      ];
       const autoSettings = (function () {
         const FIELDS = [
           { key: 'deadband_c', id: 'deadband_c' },
@@ -2107,6 +2148,10 @@
         // Load engine settings
         Homey.get("deadband_c", function (err, value) { if (hasValidValue(err, value)) deadbandElement.value = value; });
         Homey.get("curve_gate_off_offset_c", function (err, value) { if (hasValidValue(err, value) && curveGateOffsetElement) curveGateOffsetElement.value = value; });
+        Homey.get("flow_boost_enabled", function (err, value) { const el = document.getElementById("flow_boost_enabled"); if (!err && el) el.checked = value === true; });
+        FLOW_BOOST_FIELDS.forEach(function (f) {
+          Homey.get(f.key, function (err, value) { const el = document.getElementById(f.key); if (hasValidValue(err, value) && el) el.value = value; });
+        });
         Homey.get("min_setpoint_change_minutes", function (err, value) { if (hasValidValue(err, value)) minChangeMinutesElement.value = value; });
         Homey.get("occupied", function (err, value) { if (!err && value !== undefined && value !== null && value !== "") occupiedElement.checked = !!value; });
 
@@ -2794,6 +2839,18 @@
             if (!isNaN(gateOffset) && gateOffset >= 0.5 && gateOffset <= 2.0) {
               Homey.set("curve_gate_off_offset_c", gateOffset, function (err) { if (err) console.error('Error saving curve_gate_off_offset_c:', err); });
             } else if (curveGateOffsetElement.value) { Homey.alert('Invalid Curve Stop Margin. 0.5–2.0°C'); return; }
+          }
+
+          const flowBoostEnabledElement = document.getElementById("flow_boost_enabled");
+          if (flowBoostEnabledElement) {
+            Homey.set("flow_boost_enabled", flowBoostEnabledElement.checked, function (err) { if (err) console.error('Error saving flow_boost_enabled:', err); });
+          }
+          for (const f of FLOW_BOOST_FIELDS) {
+            const el = document.getElementById(f.key);
+            if (!el || el.value === '') continue;
+            const v = parseFloat(el.value);
+            if (isNaN(v) || v < f.min || v > f.max) { Homey.alert('Invalid ' + f.label + '. ' + f.min + '–' + f.max); return; }
+            Homey.set(f.key, v, function (err) { if (err) console.error('Error saving ' + f.key + ':', err); });
           }
 
           if (minChangeMinutesElement && !autoSettings.isAuto('min_setpoint_change_minutes')) {

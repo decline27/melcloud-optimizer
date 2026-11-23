@@ -1,5 +1,6 @@
 import { HomeyLogger } from '../util/logger';
-import { COMFORT_CONSTANTS, PRICE_CONSTANTS } from '../constants';
+import { COMFORT_CONSTANTS, PRICE_CONSTANTS, FLOW_BOOST_CONSTANTS } from '../constants';
+import type { FlowBoostSettings } from './flow-boost';
 import { HomeyApp } from '../types';
 import { validateNumber } from '../util/validation';
 import { NightSetbackSettings } from '../util/night-setback';
@@ -223,6 +224,22 @@ export class SettingsLoader {
             return { enabled, startHour, endHour, minTemp: 17.0, maxTemp: 19.0 };
         }
         return { enabled, startHour, endHour, minTemp, maxTemp };
+    }
+
+    /**
+     * Flow boost settings (Curve mode: temporary Flow mode when the curve cannot reach the target).
+     * Read fresh on every optimizer run, so a change on the settings page applies at the next run.
+     */
+    loadFlowBoostSettings(): FlowBoostSettings {
+        const d = FLOW_BOOST_CONSTANTS;
+        return {
+            enabled: this.getBoolean('flow_boost_enabled', d.DEFAULT_ENABLED) === true,
+            entryDeficitC: this.getNumber('flow_boost_entry_deficit_c', d.DEFAULT_ENTRY_DEFICIT_C, { min: 0.5, max: 5 }),
+            entryHours: this.getNumber('flow_boost_entry_hours', d.DEFAULT_ENTRY_HOURS, { min: 1, max: 12 }),
+            stepC: this.getNumber('flow_boost_step_c', d.DEFAULT_STEP_C, { min: 1, max: 5 }),
+            maxFlowC: this.getNumber('flow_boost_max_flow_c', d.DEFAULT_MAX_FLOW_C, { min: 30, max: 55 }),
+            exitMarginC: this.getNumber('flow_boost_exit_margin_c', d.DEFAULT_EXIT_MARGIN_C, { min: 0, max: 2 }),
+        };
     }
 
     /**

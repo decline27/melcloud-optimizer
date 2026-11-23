@@ -65,6 +65,11 @@ export interface ThermalDataPoint {
    * cooling rate. Absent on points collected before this field existed, which were all Room mode.
    */
   roomTargetMode?: boolean;
+  /**
+   * True when the app held zone 1 in Flow mode for a boost (flow-boost.ts) at collection time.
+   * The water was hotter than the curve's, so these points must not teach curve warming.
+   */
+  flowBoost?: boolean;
 }
 
 export interface AggregatedDataPoint {

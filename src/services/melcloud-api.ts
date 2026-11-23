@@ -6,6 +6,7 @@ import { DailyCOPData, EnhancedCOPData } from '../types/enhanced-cop-data';
 import { ErrorHandler, AppError, ErrorCategory } from '../util/error-handler';
 import { BaseApiService } from './base-api-service';
 import { TimeZoneHelper } from '../util/time-zone-helper';
+import { FLOW_BOOST_CONSTANTS } from '../constants';
 
 // Add global declaration for homeySettings and logger
 declare global {
@@ -27,6 +28,11 @@ export const EFFECTIVE_FLAG_ATW_FORCED_HOT_WATER = 0x10000;
 export const EFFECTIVE_FLAG_ATW_POWER = 0x1;
 export const EFFECTIVE_FLAG_ATW_OPERATION_MODE_ZONE1 = 0x8;
 export const EFFECTIVE_FLAG_ATW_OPERATION_MODE_ZONE2 = 0x10;
+/**
+ * All four flow setpoints (heat/cool, zone 1/2) share this flag. The payload is the full device
+ * state, so the three not being changed are written back with their current values.
+ */
+export const EFFECTIVE_FLAG_ATW_FLOW_TEMPERATURES = 0x1000000000000;
 
 export class MelCloudApi extends BaseApiService {
   private baseUrl = 'https://app.melcloud.com/Mitsubishi.Wifi.Client/';
@@ -1604,6 +1610,68 @@ export class MelCloudApi extends BaseApiService {
         zone
       });
 
+      this.errorHandler.logError(appError);
+      throw appError;
+    }
+  }
+
+  /**
+   * Set the zone 1 heating flow (water) temperature used in Flow mode.
+   *
+   * Only the flow flag is sent, so the room setpoint, mode and tank are left alone. Success
+   * means MELCloud's reply carries the new value; a reply without the field counts as accepted,
+   * a reply with a different value does not (SetAtw silently ignores fields it was not told to
+   * apply, so the reply is the only proof of the write).
+   */
+  async setHeatFlowTemperature(deviceId: string, buildingId: number, temperatureC: number): Promise<boolean> {
+    const { FLOW_SETPOINT_MIN_C, FLOW_SETPOINT_MAX_C } = FLOW_BOOST_CONSTANTS;
+    if (!Number.isFinite(temperatureC) || temperatureC < FLOW_SETPOINT_MIN_C || temperatureC > FLOW_SETPOINT_MAX_C) {
+      throw new Error(`Flow temperature ${temperatureC}°C outside ${FLOW_SETPOINT_MIN_C}-${FLOW_SETPOINT_MAX_C}°C`);
+    }
+    if (!this.contextKey) {
+      const connected = await this.ensureConnected();
+      if (!connected) {
+        throw new Error('Not logged in to MELCloud');
+      }
+    }
+
+    this.logger.log(`Setting zone 1 heating flow temperature for device ${deviceId} to ${temperatureC}°C`);
+    try {
+      const currentState = await this.getDeviceState(deviceId, buildingId);
+      const payload: any = { ...currentState };
+      payload.DeviceID = parseInt(deviceId, 10);
+      payload.HasPendingCommand = true;
+      payload.SetHeatFlowTemperatureZone1 = temperatureC;
+      payload.EffectiveFlags = EFFECTIVE_FLAG_ATW_FLOW_TEMPERATURES;
+
+      this.logApiCall('POST', 'Device/SetAtw', { deviceId, heatFlowTemperatureZone1: temperatureC });
+      const data = await this.retryableRequest(
+        () => this.throttledApiCall<any>('POST', 'Device/SetAtw', {
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        })
+      );
+
+      const reported = data && typeof data.SetHeatFlowTemperatureZone1 === 'number' ? data.SetHeatFlowTemperatureZone1 : null;
+      const success = data !== null && data !== undefined && (reported === null || Math.abs(reported - temperatureC) < 0.1);
+      if (success) {
+        this.logger.log(`MELCloud accepted zone 1 flow temperature ${temperatureC}°C (reply: ${reported ?? 'no field'})`);
+        this.invalidateDeviceStateCache(deviceId, buildingId);
+      } else {
+        this.logger.error(`MELCloud did not apply zone 1 flow temperature ${temperatureC}°C (reply: ${reported})`);
+      }
+      return success;
+    } catch (error) {
+      const appError = error instanceof AppError ? error : this.createApiError(error, {
+        operation: 'setHeatFlowTemperature',
+        deviceId,
+        buildingId,
+        temperatureC
+      });
+      if (appError.category === ErrorCategory.AUTHENTICATION) {
+        this.logger.warn(`Authentication error in MELCloud setHeatFlowTemperature for device ${deviceId}, attempting to reconnect`);
+        await this.ensureConnected();
+      }
       this.errorHandler.logError(appError);
       throw appError;
     }

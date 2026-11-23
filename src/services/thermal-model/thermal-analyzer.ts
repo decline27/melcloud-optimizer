@@ -120,7 +120,7 @@ function stretchesWhere(sortedData: ThermalDataPoint[], eligible: (p: ThermalDat
  */
 export function coolingRatesFromStretches(sortedData: ThermalDataPoint[]): number[] {
   const rates: number[] = [];
-  for (const stretch of stretchesWhere(sortedData, p => p.roomTargetMode === false && !p.heatingActive)) {
+  for (const stretch of stretchesWhere(sortedData, p => p.roomTargetMode === false && !p.heatingActive && p.flowBoost !== true)) {
     const first = stretch[0];
     const last = stretch[stretch.length - 1];
     const drop = first.indoorTemperature - last.indoorTemperature;
@@ -140,7 +140,7 @@ export function coolingRatesFromStretches(sortedData: ThermalDataPoint[]): numbe
  */
 export function curveWarmingFromStretches(sortedData: ThermalDataPoint[]): CurveWarmingBin[] {
   const bins = new Map<number, { sum: number; samples: number }>();
-  for (const stretch of stretchesWhere(sortedData, p => p.roomTargetMode === false && p.heatingActive)) {
+  for (const stretch of stretchesWhere(sortedData, p => p.roomTargetMode === false && p.heatingActive && p.flowBoost !== true)) {
     const first = stretch[0];
     const last = stretch[stretch.length - 1];
     const rate = (last.indoorTemperature - first.indoorTemperature) / hoursBetween(first, last);

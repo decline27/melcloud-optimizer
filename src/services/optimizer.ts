@@ -46,7 +46,11 @@ import { isNightHour } from '../util/night-setback';
 import { AdaptiveParametersLearner, LearnedControlParameters } from './adaptive-parameters';
 import { COMFORT_CONSTANTS } from '../constants';
 import { resolvePriceThresholds } from './price-classifier';
-import { isRoomTargetMode, describeZoneMode, isThermostatChangeInert } from '../util/zone-mode';
+import { isRoomTargetMode, describeZoneMode, isThermostatChangeInert, getZoneOperationalState, ZoneOperationMode } from '../util/zone-mode';
+import { decideFlowBoost, parseFlowBoostState, FlowBoostDecision } from './flow-boost';
+
+/** Homey setting holding the flow boost state (FlowBoostState). */
+const FLOW_BOOST_STATE_KEY = 'flow_boost_state';
 
 // Removed: DEFAULT_HOT_WATER_PEAK_HOURS now comes from HotWaterUsageLearner
 const MIN_SAVINGS_FOR_LEARNING = 0.05; // Minimum savings (SEK-equivalent) to trigger learning on no-change path
@@ -1142,6 +1146,7 @@ export class Optimizer {
       const zone2Result = await this.optimizeZone2(inputs, zone1Result, logger);
       const tankResult = await this.optimizeTank(inputs, zone1Result, logger);
       const applied = await this.applySetpointChanges(zone1Result, zone2Result, tankResult, logger);
+      await this.applyFlowBoost(inputs, zone1Result, applied, logger);
       const savings = await this.calculateCombinedSavings(zone1Result, zone2Result, tankResult, inputs, applied);
       this.updateThermalResponseAfterOptimization(inputs, zone1Result, applied, logger);
       return this.buildOptimizationResult(inputs, zone1Result, zone2Result, tankResult, savings, applied);
@@ -1481,6 +1486,8 @@ export class Optimizer {
           targetTemperature: currentTarget ?? 20,
           heatingActive: !deviceState.IdleZone1,
           roomTargetMode: roomTargetIsRoomTemp,
+          // Boosted hours run hotter water than the curve: keep them out of the curve learning.
+          ...(this.isFlowBoostActive() ? { flowBoost: true } : {}),
           weatherConditions: weatherInfo?.current ? {
             windSpeed: weatherInfo.current.windSpeed ?? 0,
             humidity: weatherInfo.current.humidity ?? 0,
@@ -2627,6 +2634,116 @@ export class Optimizer {
     }
 
     return changes;
+  }
+
+  /** True while the app holds zone 1 in Flow mode for a boost. */
+  private isFlowBoostActive(): boolean {
+    if (!this.homey) return false;
+    try {
+      return parseFlowBoostState(this.homey.settings.get(FLOW_BOOST_STATE_KEY)).active;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Flow boost (see flow-boost.ts): Curve mode cannot add power, so when the room has stayed well
+   * below the zone target the zone goes to Flow mode with a capped water temperature, and back to
+   * Curve once the room has recovered. Runs after the setpoint step so it sees this run's target.
+   * Never throws: a failed boost must not fail the optimization run.
+   */
+  private async applyFlowBoost(
+    inputs: OptimizationInputs,
+    zone1Result: Zone1OptimizationResult,
+    applied: AppliedChanges,
+    logger: DecisionLogger
+  ): Promise<FlowBoostDecision | null> {
+    if (!this.homey || !this.settingsLoader) return null;
+    try {
+      const settings = this.settingsLoader.loadFlowBoostSettings();
+      const previous = parseFlowBoostState(this.homey.settings.get(FLOW_BOOST_STATE_KEY));
+      if (!settings.enabled && !previous.active) {
+        if (previous.deficitSinceMs !== null) this.homey.settings.unset(FLOW_BOOST_STATE_KEY);
+        return null;
+      }
+
+      const zoneMode = inputs.operationModeZone1;
+      const zoneHeating = getZoneOperationalState(inputs.deviceState as Record<string, unknown>, 'Zone1') === 'heating';
+      const zoneTargetC = applied.zone1Applied ? zone1Result.targetTemp : (inputs.currentTarget ?? inputs.safeCurrentTarget);
+      let measuredFlowC: number | null = null;
+      if (!previous.active && zoneMode === ZoneOperationMode.Curve && zoneHeating) {
+        try {
+          measuredFlowC = (await this.melCloud.getUnitReadings(this.deviceId)).flowC;
+        } catch (error) {
+          this.logger.warn('Flow boost: could not read the flow temperature', {
+            error: error instanceof Error ? error.message : String(error)
+          });
+        }
+      }
+      const level = inputs.priceStats.priceLevel;
+
+      const decision = decideFlowBoost({
+        nowMs: Date.now(),
+        zoneMode,
+        zoneHeating,
+        roomC: Number(inputs.currentTemp),
+        zoneTargetC,
+        comfortMinC: inputs.constraintsBand.minTemp,
+        comfortMaxC: inputs.constraintsBand.maxTemp,
+        measuredFlowC,
+        priceExpensive: level === 'EXPENSIVE' || level === 'VERY_EXPENSIVE',
+        minWriteGapMinutes: this.minSetpointChangeMinutes
+      }, previous, settings);
+
+      logger('flow_boost.decision', {
+        action: decision.action,
+        reason: decision.reason,
+        flowTargetC: decision.flowTargetC ?? decision.state.flowTargetC ?? null,
+        roomC: inputs.currentTemp,
+        zoneTargetC,
+        zoneMode: describeZoneMode(zoneMode),
+        measuredFlowC,
+        priceLevel: level
+      });
+
+      let accepted = true;
+      if (decision.action === 'enter') {
+        // Water target first: harmless while still in Curve mode, and in place when Flow starts.
+        accepted = await this.melCloud.setHeatFlowTemperature(this.deviceId, this.buildingId, decision.flowTargetC as number)
+          && await this.melCloud.setOperationMode(this.deviceId, this.buildingId, ZoneOperationMode.Flow, 1);
+      } else if (decision.action === 'raise') {
+        accepted = await this.melCloud.setHeatFlowTemperature(this.deviceId, this.buildingId, decision.flowTargetC as number);
+      } else if (decision.action === 'exit') {
+        accepted = await this.melCloud.setOperationMode(this.deviceId, this.buildingId, ZoneOperationMode.Curve, 1);
+      }
+
+      if (!accepted) {
+        // Keep the previous state: an exit is retried next run, an enter or raise re-evaluated.
+        this.logger.error(`Flow boost ${decision.action} not confirmed by MELCloud; keeping previous state`);
+        logger('flow_boost.write_failed', { action: decision.action });
+        return decision;
+      }
+
+      this.homey.settings.set(FLOW_BOOST_STATE_KEY, decision.state);
+      if (decision.action !== 'none' && decision.action !== 'hold') {
+        this.logger.log(`Flow boost ${decision.action}: ${decision.reason}`);
+      }
+      if (decision.action === 'enter' || decision.action === 'exit' || decision.action === 'release') {
+        const title = decision.action === 'enter' ? 'Flow boost started' : decision.action === 'exit' ? 'Flow boost ended' : 'Flow boost released';
+        try {
+          await this.homey.notifications?.createNotification({ excerpt: `${title}: ${decision.reason}` });
+        } catch (error) {
+          this.logger.warn('Could not post the flow boost notice', {
+            error: error instanceof Error ? error.message : String(error)
+          });
+        }
+      }
+      return decision;
+    } catch (error) {
+      this.logger.error('Flow boost step failed', error);
+      logger('flow_boost.error', { error: error instanceof Error ? error.message : String(error) });
+      return null;
+    }
   }
 
   /** Timeline notice for a forced hot water request that did not start a reheat. Never throws. */

@@ -3,7 +3,8 @@ import {
   EFFECTIVE_FLAG_ATW_FORCED_HOT_WATER,
   EFFECTIVE_FLAG_ATW_OPERATION_MODE_ZONE1,
   EFFECTIVE_FLAG_ATW_OPERATION_MODE_ZONE2,
-  EFFECTIVE_FLAG_ATW_POWER
+  EFFECTIVE_FLAG_ATW_POWER,
+  EFFECTIVE_FLAG_ATW_FLOW_TEMPERATURES
 } from '../../src/services/melcloud-api';
 import { createMockLogger } from '../mocks';
 
@@ -78,3 +79,42 @@ describe('other SetAtw writes name their field in EffectiveFlags', () => {
   });
 });
 
+
+describe('setHeatFlowTemperature (flow boost)', () => {
+  function makeApi(reply: any) {
+    const api: any = new MelCloudApi(createMockLogger() as any);
+    api.contextKey = 'ctx';
+    api.getDeviceState = jest.fn().mockResolvedValue({
+      DeviceID: 1, OperationModeZone1: 2, SetTemperatureZone1: 22, SetHeatFlowTemperatureZone1: 35, EffectiveFlags: 0
+    });
+    api.retryableRequest = jest.fn((fn: () => Promise<any>) => fn());
+    api.throttledApiCall = jest.fn().mockResolvedValue(reply);
+    api.invalidateDeviceStateCache = jest.fn();
+    return api;
+  }
+  const body = (api: any) => JSON.parse(api.throttledApiCall.mock.calls[0][2].body);
+
+  test('sends only the flow flag with the new zone 1 water temperature', async () => {
+    const api = makeApi({ SetHeatFlowTemperatureZone1: 38 });
+    expect(await api.setHeatFlowTemperature('1', 1, 38)).toBe(true);
+    expect(body(api)).toMatchObject({
+      SetHeatFlowTemperatureZone1: 38,
+      SetTemperatureZone1: 22,
+      OperationModeZone1: 2,
+      EffectiveFlags: EFFECTIVE_FLAG_ATW_FLOW_TEMPERATURES,
+      HasPendingCommand: true
+    });
+  });
+
+  test('a reply with the old value is a failure; a reply without the field is accepted', async () => {
+    expect(await makeApi({ SetHeatFlowTemperatureZone1: 35 }).setHeatFlowTemperature('1', 1, 38)).toBe(false);
+    expect(await makeApi({}).setHeatFlowTemperature('1', 1, 38)).toBe(true);
+  });
+
+  test('refuses values outside the hardware range without calling MELCloud', async () => {
+    const api = makeApi({});
+    await expect(api.setHeatFlowTemperature('1', 1, 70)).rejects.toThrow();
+    await expect(api.setHeatFlowTemperature('1', 1, NaN)).rejects.toThrow();
+    expect(api.throttledApiCall).not.toHaveBeenCalled();
+  });
+});

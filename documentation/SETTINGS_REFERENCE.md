@@ -103,6 +103,24 @@ user enters their own values. The raw range keys are still what is stored and wh
 | `curve_gate_off_offset_c` | 1.0 | 0.5-2.0°C | Curve mode: room above target at which the unit stops heating. Coasting targets go this far below the room, and writes are only held as no-ops when the room is this far above both targets |
 | `temp_step_max` | 0.5 | 0.5-1.0°C | Maximum temperature step per cycle |
 
+### Flow boost (Curve mode)
+
+Temporary Flow mode when the curve cannot reach the room target (`src/services/flow-boost.ts`).
+Read fresh on every optimizer run. State is kept in `flow_boost_state` (not user-facing).
+
+| Setting Key | Default | Range | Description |
+|-------------|---------|-------|-------------|
+| `flow_boost_enabled` | false | bool | Allow the app to switch zone 1 from Curve to Flow mode for more heat |
+| `flow_boost_entry_deficit_c` | 1.5 | 0.5-5°C | Room below the zone target (capped at the comfort max) by this much counts as a deficit |
+| `flow_boost_entry_hours` | 2 | 1-12 h | The deficit must last this long, with the zone heating, before the boost starts |
+| `flow_boost_step_c` | 2 | 1-5°C | Water temperature added above the curve's measured flow on start, and per raise |
+| `flow_boost_max_flow_c` | 45 | 30-55°C | Highest water temperature the boost sets |
+| `flow_boost_exit_margin_c` | 0.5 | 0-2°C | Back to Curve once the room is within this much of the target |
+
+Raises happen at most once per `min_setpoint_change_minutes`, only while the room is not rising.
+Entering and raising wait out EXPENSIVE / VERY_EXPENSIVE hours unless the room is below the comfort
+minimum. If the zone leaves Flow mode outside the app, the boost is released without a write.
+
 ---
 
 ## COP (Coefficient of Performance) Settings

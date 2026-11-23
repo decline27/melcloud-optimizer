@@ -1,0 +1,213 @@
+/**
+ * Flow boost: the decision of whether to switch zone 1 from Curve to Flow mode for more heat.
+ *
+ * In Curve mode the zone setpoint only gates heating on and off; the curve decides the water
+ * temperature, so once the room is below the setpoint nothing the app writes can add heat.
+ * MELCloud has no remote curve or curve offset. Flow mode with `SetHeatFlowTemperatureZone1` is
+ * the only remote lever on power, so the boost uses it for as short a time as it can:
+ *
+ *  - enter: Curve mode, zone heating, and the room has stayed at least `entryDeficitC` below the
+ *    zone target for `entryHours`. The water target starts `stepC` above the curve's measured
+ *    flow, capped at `maxFlowC`.
+ *  - raise: still below the target, the room has not risen since the last write, and at least
+ *    `minWriteGapMinutes` have passed. One step per write, never above `maxFlowC`.
+ *  - exit: the room is within `exitMarginC` of the target, or the user turned the boost off.
+ *    The zone goes back to Curve mode.
+ *  - release: the zone left Flow mode without the app (the user changed it). Forget the boost
+ *    and write nothing; the user's choice wins.
+ *
+ * Entering and raising wait in expensive hours unless the room is below the comfort minimum:
+ * the extra heat costs full delivered price, and a room above the minimum is a preference, not a
+ * comfort violation. An active boost is never ended for price.
+ *
+ * Pure: no I/O. The optimizer persists the returned state and performs the writes.
+ */
+
+import { ZoneOperationMode } from '../util/zone-mode';
+import { FLOW_BOOST_CONSTANTS } from '../constants';
+
+export interface FlowBoostSettings {
+  enabled: boolean;
+  entryDeficitC: number;
+  entryHours: number;
+  stepC: number;
+  maxFlowC: number;
+  exitMarginC: number;
+}
+
+export interface FlowBoostState {
+  active: boolean;
+  /** When the current deficit was first seen (not active), ms. Null when there is none. */
+  deficitSinceMs: number | null;
+  startedAtMs?: number;
+  lastWriteAtMs?: number;
+  flowTargetC?: number;
+  roomAtLastWriteC?: number;
+}
+
+export interface FlowBoostInput {
+  nowMs: number;
+  /** OperationModeZone1: 0 Room, 1 Flow, 2 Curve. */
+  zoneMode: number | undefined;
+  /** Zone 1 is space heating right now (not idle, not a hot water run, not defrost). */
+  zoneHeating: boolean;
+  roomC: number;
+  zoneTargetC: number;
+  comfortMinC: number;
+  comfortMaxC: number;
+  /** Water temperature leaving the unit, °C. Only meaningful while the zone is heating. */
+  measuredFlowC: number | null;
+  priceExpensive: boolean;
+  minWriteGapMinutes: number;
+}
+
+export type FlowBoostAction = 'none' | 'enter' | 'raise' | 'hold' | 'exit' | 'release';
+
+export interface FlowBoostDecision {
+  action: FlowBoostAction;
+  /** Water target to write, for enter and raise. */
+  flowTargetC?: number;
+  reason: string;
+  state: FlowBoostState;
+}
+
+export const INITIAL_FLOW_BOOST_STATE: FlowBoostState = { active: false, deficitSinceMs: null };
+
+/** Reads a persisted state, falling back to the initial state for anything malformed. */
+export function parseFlowBoostState(raw: unknown): FlowBoostState {
+  if (!raw || typeof raw !== 'object') return { ...INITIAL_FLOW_BOOST_STATE };
+  const r = raw as Record<string, unknown>;
+  const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
+  const active = r.active === true && num(r.flowTargetC) !== undefined;
+  return {
+    active,
+    deficitSinceMs: num(r.deficitSinceMs) ?? null,
+    ...(active ? {
+      startedAtMs: num(r.startedAtMs),
+      lastWriteAtMs: num(r.lastWriteAtMs),
+      flowTargetC: num(r.flowTargetC),
+      roomAtLastWriteC: num(r.roomAtLastWriteC)
+    } : {})
+  };
+}
+
+function clampFlow(valueC: number, maxFlowC: number): number {
+  const cap = Math.min(maxFlowC, FLOW_BOOST_CONSTANTS.FLOW_SETPOINT_MAX_C);
+  return Math.max(FLOW_BOOST_CONSTANTS.FLOW_SETPOINT_MIN_C, Math.min(cap, Math.round(valueC)));
+}
+
+export function decideFlowBoost(
+  input: FlowBoostInput,
+  previous: FlowBoostState,
+  settings: FlowBoostSettings
+): FlowBoostDecision {
+  const { nowMs, roomC, priceExpensive } = input;
+  const referenceC = Math.min(input.zoneTargetC, input.comfortMaxC);
+  const deficitC = referenceC - roomC;
+  const belowComfortMin = roomC < input.comfortMinC;
+  const fmt = (v: number) => v.toFixed(1);
+  const idle: FlowBoostState = { active: false, deficitSinceMs: null };
+
+  if (![roomC, referenceC].every(Number.isFinite)) {
+    return { action: previous.active ? 'hold' : 'none', reason: 'Room or target temperature unavailable', state: previous };
+  }
+
+  if (previous.active) {
+    if (input.zoneMode !== ZoneOperationMode.Flow) {
+      return {
+        action: 'release',
+        reason: `Zone 1 left Flow mode outside the app (mode ${input.zoneMode ?? 'unreported'}); boost released without writing`,
+        state: idle
+      };
+    }
+    if (!settings.enabled) {
+      return { action: 'exit', reason: 'Flow boost turned off; returning to Curve mode', state: idle };
+    }
+    if (deficitC <= settings.exitMarginC) {
+      return {
+        action: 'exit',
+        reason: `Room ${fmt(roomC)}°C is within ${settings.exitMarginC}°C of the ${fmt(referenceC)}°C target; returning to Curve mode`,
+        state: idle
+      };
+    }
+    const flowTargetC = previous.flowTargetC as number;
+    const sinceWriteMin = previous.lastWriteAtMs ? (nowMs - previous.lastWriteAtMs) / 60000 : Infinity;
+    if (sinceWriteMin < input.minWriteGapMinutes) {
+      return { action: 'hold', reason: `Holding ${flowTargetC}°C water: last write ${sinceWriteMin.toFixed(0)} min ago`, state: previous };
+    }
+    const rising = previous.roomAtLastWriteC !== undefined && roomC > previous.roomAtLastWriteC;
+    if (rising) {
+      return {
+        action: 'hold',
+        reason: `Holding ${flowTargetC}°C water: room rising (${fmt(previous.roomAtLastWriteC as number)} -> ${fmt(roomC)}°C)`,
+        state: previous
+      };
+    }
+    if (priceExpensive && !belowComfortMin) {
+      return { action: 'hold', reason: `Holding ${flowTargetC}°C water: expensive hour and room above the comfort minimum`, state: previous };
+    }
+    const next = clampFlow(flowTargetC + settings.stepC, settings.maxFlowC);
+    if (next <= flowTargetC) {
+      return { action: 'hold', reason: `Holding ${flowTargetC}°C water: at the ${settings.maxFlowC}°C cap`, state: previous };
+    }
+    return {
+      action: 'raise',
+      flowTargetC: next,
+      reason: `Room ${fmt(roomC)}°C not rising, ${fmt(deficitC)}°C below target; water ${flowTargetC} -> ${next}°C`,
+      state: { ...previous, flowTargetC: next, lastWriteAtMs: nowMs, roomAtLastWriteC: roomC }
+    };
+  }
+
+  // Not active.
+  if (!settings.enabled) {
+    return { action: 'none', reason: 'Flow boost off', state: idle };
+  }
+  if (input.zoneMode !== ZoneOperationMode.Curve) {
+    return { action: 'none', reason: 'Zone 1 not in Curve mode', state: idle };
+  }
+  if (deficitC < settings.entryDeficitC) {
+    return { action: 'none', reason: `Room ${fmt(roomC)}°C within ${settings.entryDeficitC}°C of the ${fmt(referenceC)}°C target`, state: idle };
+  }
+
+  const deficitSinceMs = previous.deficitSinceMs ?? nowMs;
+  const waiting: FlowBoostState = { active: false, deficitSinceMs };
+  const deficitHours = (nowMs - deficitSinceMs) / 3600000;
+  if (deficitHours < settings.entryHours) {
+    return {
+      action: 'none',
+      reason: `Room ${fmt(deficitC)}°C below target for ${deficitHours.toFixed(1)} h (boost after ${settings.entryHours} h)`,
+      state: waiting
+    };
+  }
+  if (!input.zoneHeating) {
+    return { action: 'none', reason: 'Deficit long enough, but the zone is not heating right now (hot water, defrost or idle)', state: waiting };
+  }
+  if (input.measuredFlowC === null || !Number.isFinite(input.measuredFlowC)) {
+    return { action: 'none', reason: 'Deficit long enough, but no flow temperature reading', state: waiting };
+  }
+  if (priceExpensive && !belowComfortMin) {
+    return { action: 'none', reason: 'Deficit long enough; waiting out an expensive hour (room above the comfort minimum)', state: waiting };
+  }
+  const target = clampFlow(input.measuredFlowC + settings.stepC, settings.maxFlowC);
+  if (target <= input.measuredFlowC) {
+    return {
+      action: 'none',
+      reason: `Curve already delivers ${fmt(input.measuredFlowC)}°C water, at or above the ${settings.maxFlowC}°C boost cap`,
+      state: waiting
+    };
+  }
+  return {
+    action: 'enter',
+    flowTargetC: target,
+    reason: `Room ${fmt(roomC)}°C has been ${fmt(deficitC)}°C+ below the ${fmt(referenceC)}°C target for ` +
+      `${deficitHours.toFixed(1)} h with the curve at ${fmt(input.measuredFlowC)}°C water; Flow mode at ${target}°C`,
+    state: {
+      active: true,
+      deficitSinceMs: null,
+      startedAtMs: nowMs,
+      lastWriteAtMs: nowMs,
+      flowTargetC: target,
+      roomAtLastWriteC: roomC
+    }
+  };
+}
