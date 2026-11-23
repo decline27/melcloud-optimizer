@@ -74,6 +74,11 @@ export interface LedgerHour {
   price?: number;
   /** Midpoint of the user's comfort band for this hour: what a normal heat pump would hold. */
   baselineC?: number;
+  /**
+   * Lower edge of the comfort band for this hour. A room below it is a comfort failure, not a
+   * saving: the energy part counts such an hour as if the room had held this minimum.
+   */
+  comfortMinC?: number;
   /** Sums and count of indoor/outdoor readings from the polls, for hourly means. */
   indoorSum?: number;
   outdoorSum?: number;
@@ -251,13 +256,15 @@ export function recordRunSample(
 
 /**
  * Record the spot price, and the normal-pump baseline temperature, for the hour containing
- * `nowMs`. The baseline is the midpoint of the user's comfort band in force for that hour.
+ * `nowMs`. The baseline is the midpoint of the user's comfort band in force for that hour;
+ * `comfortMinC` its lower edge.
  */
 export function recordHourPrice(
   settings: SettingsLike,
   nowMs: number,
   price: number,
-  baselineC?: number | null
+  baselineC?: number | null,
+  comfortMinC?: number | null
 ): void {
   if (!Number.isFinite(price)) return;
   const ledger = readLedger(settings);
@@ -265,6 +272,7 @@ export function recordHourPrice(
   const hour = ledger.hours[key] ?? { run: 0, total: 0 };
   const next: LedgerHour = { ...hour, price };
   if (Number.isFinite(baselineC)) next.baselineC = baselineC as number;
+  if (Number.isFinite(comfortMinC)) next.comfortMinC = comfortMinC as number;
   ledger.hours[key] = next;
   writeLedger(settings, ledger, nowMs);
 }
@@ -281,7 +289,10 @@ function computeEnergyRatio(hours: LedgerHour[]): number {
   let baselineDegreeHours = 0;
   let actualDegreeHours = 0;
   for (const h of withTemps) {
-    const measuredIndoor = (h.indoorSum as number) / (h.tempSamples as number);
+    // Below the comfort minimum the house was too cold, not economical (live 2026-11-23: room
+    // 18.5-20 °C against a 22.25 midpoint was reported as 9 SEK saved). Count it as the minimum.
+    const rawIndoor = (h.indoorSum as number) / (h.tempSamples as number);
+    const measuredIndoor = Number.isFinite(h.comfortMinC) ? Math.max(rawIndoor, h.comfortMinC as number) : rawIndoor;
     const outdoor = (h.outdoorSum as number) / (h.tempSamples as number);
     const baseline = h.baselineC as number;
     // Above the midpoint, only the share the pump itself produced counts: sun on an idle

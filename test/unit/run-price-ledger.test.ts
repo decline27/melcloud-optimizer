@@ -118,6 +118,18 @@ describe('run-price ledger', () => {
       expect(r.savings).toBeCloseTo(r.timingSavings + r.energySavings);
     });
 
+    test('a room below the comfort minimum is not counted as a saving', () => {
+      // Live 2026-11-23: room 18.5-20 °C with the band 20.5-24. Counted at the minimum 20.5 the
+      // saving is only the coasting from 22 to 20.5, not the extra cold below it.
+      const cold = computeRunPriceSavings(hours(18.5, { comfortMinC: 20.5 }), DAY0, DAY0 + 2 * HOUR, 24, 12)!;
+      expect(cold.energyRatio).toBeCloseTo(20 / 18.5);
+      const atMin = computeRunPriceSavings(hours(20.5, { comfortMinC: 20.5 }), DAY0, DAY0 + 2 * HOUR, 24, 12)!;
+      expect(cold.energySavings).toBeCloseTo(atMin.energySavings);
+      // Without a recorded minimum (older hours) the old rule still applies.
+      const legacy = computeRunPriceSavings(hours(18.5), DAY0, DAY0 + 2 * HOUR, 24, 12)!;
+      expect(legacy.energyRatio).toBeCloseTo(20 / 16.5);
+    });
+
     test('holding the room above the midpoint costs energy', () => {
       const r = computeRunPriceSavings(hours(23), DAY0, DAY0 + 2 * HOUR, 24, 12)!;
       expect(r.energyRatio).toBeLessThan(1);

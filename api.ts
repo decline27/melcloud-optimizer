@@ -905,7 +905,8 @@ const apiHandlers: ApiHandlers = {
             ? (band.minTemp + band.maxTemp) / 2
             : null;
           if (Number.isFinite(currentPrice)) {
-            recordHourPrice(homey.settings, nowMs, currentPrice, baselineC);
+            const comfortMinC = band && Number.isFinite(band.minTemp) ? band.minTemp : null;
+            recordHourPrice(homey.settings, nowMs, currentPrice, baselineC, comfortMinC);
           }
           const dayStartMs = localDayStartMs(nowMs, getLocalOffsetHours(homey), false);
           const ledger = readRunPriceLedger(homey.settings);
