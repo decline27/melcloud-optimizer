@@ -34,7 +34,8 @@ function simulateHouse(hours: number, k: number, m: number, plan: (h: number) =>
       outdoorSum: outdoorC * polls,
       tempSamples: polls,
       heatPolls,
-      ...(heatPolls > 0 ? { flowSum: flowC * heatPolls, flowSamples: heatPolls } : {})
+      // Compressor-on water runs 2 °C above the circulating mean (it cools between runs).
+      ...(heatPolls > 0 ? { flowSum: flowC * heatPolls, flowSamples: heatPolls, runFlowSum: (flowC + 2) * heatPolls, runFlowSamples: heatPolls } : {})
     };
     ledger.hours[String(T0 + h * HOUR)] = hour;
   }
@@ -59,15 +60,16 @@ const now = (over: Partial<Parameters<typeof stepShadowCurve>[2]> = {}) => ({
 });
 
 describe('ledger space-heating fields', () => {
-  it('counts space-heating polls and their flow, and marks non-heating polls', () => {
+  it('counts zone-heating polls (compressor on or off) and their flow, and marks the rest', () => {
     const store: Record<string, any> = {};
     const settings = { get: (k: string) => store[k], set: (k: string, v: any) => { store[k] = v; } };
-    recordRunSample(settings, T0, true, 19, 2, 1500, { flowC: 36 });
-    recordRunSample(settings, T0 + 1, true, 19, 2, 1500, { flowC: 38 });
-    recordRunSample(settings, T0 + 2, true, 19, 2, 1500, null); // hot water run
-    recordRunSample(settings, T0 + 3, false, 19, 2, 0, null);
+    recordRunSample(settings, T0, true, 19, 2, 1500, { flowC: 36, compressorOn: true });
+    recordRunSample(settings, T0 + 1, true, 19, 2, 1500, { flowC: 38, compressorOn: true });
+    recordRunSample(settings, T0 + 2, false, 19, 2, 0, { flowC: 31, compressorOn: false }); // pump circulating
+    recordRunSample(settings, T0 + 3, true, 19, 2, 1500, null); // hot water run
+    recordRunSample(settings, T0 + 4, false, 19, 2, 0, null);
     const hour = readRunPriceLedger(settings).hours[String(T0)];
-    expect(hour).toMatchObject({ run: 3, total: 4, heatPolls: 2, flowSum: 74, flowSamples: 2 });
+    expect(hour).toMatchObject({ run: 3, total: 5, heatPolls: 3, flowSum: 105, flowSamples: 3, runFlowSum: 74, runFlowSamples: 2 });
   });
 
   it('leaves the fields out for callers that do not track space heating', () => {
@@ -130,13 +132,13 @@ describe('stepShadowCurve', () => {
     expect(report.targetFlowC).toBe(40);
   });
 
-  it('compares the curve flow with the same-heat flow per day and rolls the day over', () => {
+  it('compares the compressor-on flow with the same-heat flow per day and rolls the day over', () => {
     const ledger = simulateHouse(30, 0.8, 20, () => ({ duty: 9 / 12, flowC: 36, outdoorC: 2 }));
     const day1 = stepShadowCurve(INITIAL_SHADOW_CURVE_MODEL, ledger, now({ nowMs: T0 + 30 * HOUR, localDate: '2026-11-21' }));
     const today = day1.report.today!;
     expect(today.hours).toBe(28);
-    expect(today.meanCurveFlowC).toBe(36);
-    // 75 % duty at 36 °C water delivers what about 31-32 °C would running continuously.
+    expect(today.meanCurveFlowC).toBe(38);
+    // 75 % circulation at 36 °C water delivers what about 31-32 °C would continuously.
     expect(today.meanSameHeatFlowC!).toBeLessThan(33);
     expect(today.meanSameHeatFlowC!).toBeGreaterThan(30);
 

@@ -81,11 +81,18 @@ export interface LedgerHour {
   /** Sum and count of the heat pump's power readings (W) from the polls, for the hourly mean. */
   powerWSum?: number;
   powerSamples?: number;
-  /** Polls that saw the compressor running for space heating (not hot water), for the heating duty. */
+  /**
+   * Polls with zone 1 heating (not idle, not hot water, not defrost), compressor on or off. The
+   * pump keeps circulating between compressor runs: live 2026-11-22 the water fell only from
+   * about 38 to 30 °C in the 25 min after a stop, still 11-15 °C above the room.
+   */
   heatPolls?: number;
-  /** Sum and count of the flow (water) temperature on those polls, for the shadow curve. */
+  /** Sum and count of the flow (water) temperature on those polls: the heat the zone received. */
   flowSum?: number;
   flowSamples?: number;
+  /** The same, on the polls with the compressor running: the water temperature that sets COP. */
+  runFlowSum?: number;
+  runFlowSamples?: number;
 }
 
 export interface RunPriceLedger {
@@ -195,8 +202,8 @@ function writeLedger(settings: SettingsLike, ledger: RunPriceLedger, nowMs: numb
 /**
  * Record one device poll. Indoor and outdoor temperatures are optional; a reading is only kept
  * when both are finite, so the hourly means always pair up. `spaceHeating` is given when the
- * compressor ran for space heating on this poll, with the flow temperature if MELCloud had one,
- * and null when it did not.
+ * zone was heating on this poll (see `heatPolls`), with the flow temperature if MELCloud had one
+ * and whether the compressor ran, and null when it was not.
  */
 export function recordRunSample(
   settings: SettingsLike,
@@ -205,7 +212,7 @@ export function recordRunSample(
   indoorC?: number | null,
   outdoorC?: number | null,
   powerW?: number | null,
-  spaceHeating?: { flowC: number | null } | null
+  spaceHeating?: { flowC: number | null; compressorOn: boolean } | null
 ): void {
   const ledger = readLedger(settings);
   const key = String(hourStartMs(nowMs));
@@ -226,6 +233,10 @@ export function recordRunSample(
     if (spaceHeating && Number.isFinite(spaceHeating.flowC)) {
       next.flowSum = (hour.flowSum ?? 0) + (spaceHeating.flowC as number);
       next.flowSamples = (hour.flowSamples ?? 0) + 1;
+      if (spaceHeating.compressorOn) {
+        next.runFlowSum = (hour.runFlowSum ?? 0) + (spaceHeating.flowC as number);
+        next.runFlowSamples = (hour.runFlowSamples ?? 0) + 1;
+      }
     }
   }
   ledger.hours[key] = next;

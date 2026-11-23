@@ -599,15 +599,19 @@ coasting. **Never switch a user's mode silently.**
   leaves the unit at the last water target until someone switches it back.
 - **Shadow curve** (`src/services/shadow-curve.ts`, setting key `shadow_curve`): decides later
   whether full Flow mode on an app-side curve would beat the unit's curve. It never writes. Each
-  poll now records space-heating polls and their flow temperature in the run-price ledger
-  (`heatPolls`, `flowSum`/`flowSamples`; hot water runs excluded). Each hourly run fits
+  poll with zone 1 heating (compressor on *or off*; hot water and defrost excluded) records its
+  flow temperature in the run-price ledger (`heatPolls`, `flowSum`/`flowSamples`, and
+  `runFlowSum`/`runFlowSamples` for compressor-on polls). Off-time counts because the pump keeps
+  circulating: Insights 2026-11-22 show the water falling only 38 -> 30 °C in the 25 min after
+  each stop, 11-15 °C above the room. Counting compressor-on time alone would overstate the
+  cooler-water headroom. Each hourly run fits
   `duty × (flow − room) = k × (room − outdoor) + m × dRoom/dt` over decay-weighted sums (14-day
   half-life; regressors weighted ¼ ½ ¼ to match the centred room difference) and logs
   `shadow_curve.hour`: the fit with its residual (`rmsC`), the flow that holds the reference at
   continuous running (`holdFlowC`), what it would set now (`targetFlowC`, 6 h deficit recovery,
   capped at `flow_boost_max_flow_c`), and per day the curve's flow vs the **same-heat flow**
   `room + duty × (flow − room)`, the model-free water temperature that delivers the same heat
-  running continuously. 30 days kept. Limits: sun and cooking are unmodelled gains, and the
+  circulating continuously; the curve side of that comparison is the compressor-on flow (sets COP). 30 days kept. Limits: sun and cooking are unmodelled gains, and the
   0.5 °C room sensor makes `m` the weakest number. Decision rule to apply after 2-4 cold weeks:
   full Flow is only worth trying if the same-heat and shadow flows sit clearly below the curve's
   flow (each °C ≈ 2-3 % electricity) **and** the Flow-mode setpoint gate is verified.

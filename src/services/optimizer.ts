@@ -2828,7 +2828,8 @@ export class Optimizer {
         hoursTakenIn: report.newHours.length,
         lastHour: lastHour
           ? {
-            curveFlowC: round(lastHour.flowC),
+            curveFlowC: round(lastHour.runFlowC),
+            circulatingFlowC: round(lastHour.flowC),
             duty: round(lastHour.duty),
             sameHeatFlowC: lastHour.flowC === null ? null : round(lastHour.roomC + lastHour.duty * (lastHour.flowC - lastHour.roomC)),
             roomC: round(lastHour.roomC),

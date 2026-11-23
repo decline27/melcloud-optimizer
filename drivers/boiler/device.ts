@@ -1452,8 +1452,11 @@ module.exports = class BoilerDevice extends Homey.Device {
             Number.isFinite(room) && room > -39 ? room : null,
             Number.isFinite(outdoor) && outdoor > -39 ? outdoor : null,
             Number.isFinite(powerW) ? powerW : null,
-            // Space heating only: a hot water run's flow temperature says nothing about the house.
-            running && [2, 7, 11].includes(deviceState.OperationMode) ? { flowC: this.lastFlowC } : null
+            // Zone heating, compressor on or off (the pump circulates between runs). Hot water
+            // runs and defrost are not: their flow temperature says nothing about the house.
+            getZoneOperationalState(deviceState, 'Zone1') === 'heating'
+              ? { flowC: this.lastFlowC, compressorOn: running }
+              : null
           );
         } catch (ledgerErr) {
           this.logger.error('Failed to record run sample', ledgerErr as Error);

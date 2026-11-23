@@ -5,13 +5,14 @@
  * the water be cooler (cheaper) than the unit's curve while still holding the room? The answer
  * decides whether full Flow mode is worth its risks. Until then, nothing here touches the unit.
  *
- * Model. Heat into the house is taken as proportional to how long the compressor heats times
- * how far the water is above the room; heat out as proportional to room minus outdoor. Per hour:
+ * Model. Heat into the house is taken as proportional to how long water circulates through the
+ * zone times how far it is above the room; heat out as proportional to room minus outdoor. Per hour:
  *
  *     duty × (flow − room) = k × (room − outdoor) + m × dRoom/dt
  *
- * `duty` is the share of polls with the compressor heating the zones (hot water runs excluded),
- * `flow` the mean water temperature on those polls, `dRoom/dt` the centred change of the hourly
+ * `duty` is the share of polls with zone 1 heating, compressor on or off (the pump circulates
+ * between runs: live 2026-11-22 the water stayed 11-15 °C above the room for 25 min after a
+ * stop); hot water runs and defrost are excluded. `flow` is the mean water temperature on those polls, `dRoom/dt` the centred change of the hourly
  * room mean. k (emitter vs. house) and m (house heat storage) come from a least-squares fit over
  * decay-weighted sums, so storage stays fixed in size. Hours with no heating (duty 0) count too:
  * they show how fast the house cools. Flow-boost hours count: the physics is the same, and their
@@ -19,8 +20,8 @@
  *
  * Two numbers are reported per hour:
  *  - same-heat flow: room + duty × (flow − room), the water temperature that would have delivered
- *    the same heat running continuously. Model-free: the gap to the curve's flow is the
- *    "cooler water, longer runs" headroom.
+ *    the same heat circulating continuously. Model-free. Its gap to the curve's flow *while the
+ *    compressor runs* (which sets COP) is the "cooler water, longer runs" headroom.
  *  - shadow target: the flow the app would set now, at continuous running, to hold the reference
  *    and close any deficit over RECOVERY_HOURS. Needs the fit.
  *
@@ -40,7 +41,7 @@ export interface ShadowDaySummary {
   hours: number;
   meanOutdoorC: number | null;
   meanRoomC: number | null;
-  /** Mean water temperature while the curve (or a boost) heated. */
+  /** Mean water temperature while the compressor heated the zone (curve or boost): sets COP. */
   meanCurveFlowC: number | null;
   meanDuty: number | null;
   /** Mean water temperature that would have delivered the same heat running continuously. */
@@ -101,8 +102,10 @@ export interface HourObservation {
   outdoorC: number;
   dRoomPerHour: number;
   duty: number;
-  /** Mean flow while heating; null when the zone did not heat this hour. */
+  /** Mean flow while the zone heated (compressor on or off); null when it did not heat. */
   flowC: number | null;
+  /** Mean flow while the compressor ran for the zone; null when it did not run. */
+  runFlowC: number | null;
   /** Room − outdoor and duty × (flow − room), weighted ¼ ½ ¼ over hours h−1, h, h+1. */
   lossX: number;
   heatInY: number;
@@ -146,6 +149,7 @@ interface HourData {
   outdoorC: number;
   duty: number;
   flowC: number | null;
+  runFlowC: number | null;
   /** duty × (flow − room): heat in, in the model's units. */
   heatIn: number;
 }
@@ -161,7 +165,13 @@ function hourData(hour: LedgerHour | undefined): HourData | null {
   const duty = hour.heatPolls / hour.total;
   const flowC = hour.flowSamples ? (hour.flowSum as number) / hour.flowSamples : null;
   if (duty > 0 && flowC === null) return null;
-  return { roomC, outdoorC, duty, flowC: duty > 0 ? flowC : null, heatIn: flowC === null ? 0 : duty * (flowC - roomC) };
+  const runFlowC = hour.runFlowSamples ? (hour.runFlowSum as number) / hour.runFlowSamples : null;
+  return {
+    roomC, outdoorC, duty,
+    flowC: duty > 0 ? flowC : null,
+    runFlowC: duty > 0 ? runFlowC : null,
+    heatIn: flowC === null ? 0 : duty * (flowC - roomC)
+  };
 }
 
 /**
@@ -195,6 +205,7 @@ export function extractObservations(ledger: RunPriceLedger, afterMs: number | nu
       dRoomPerHour: (next.roomC - prev.roomC) / 2,
       duty: here.duty,
       flowC: here.flowC,
+      runFlowC: here.runFlowC,
       lossX: weighted(h => h.roomC - h.outdoorC),
       heatInY: weighted(h => h.heatIn)
     });
@@ -287,11 +298,12 @@ export function stepShadowCurve(
     model.samples += 1;
     model.lastHourMs = obs.startMs;
 
-    if (obs.flowC !== null) {
+    // Compared hours: the compressor ran for the zone, so there is a curve water temperature.
+    if (obs.flowC !== null && obs.runFlowC !== null) {
       day.hours += 1;
       day.outdoorSum += obs.outdoorC;
       day.roomSum += obs.roomC;
-      day.flowSum += obs.flowC;
+      day.flowSum += obs.runFlowC;
       day.dutySum += obs.duty;
       day.sameHeatSum += obs.roomC + obs.duty * (obs.flowC - obs.roomC);
     }
