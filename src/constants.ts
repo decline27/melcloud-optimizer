@@ -163,6 +163,30 @@ export const FLOW_BOOST_CONSTANTS = {
     FLOW_SETPOINT_MAX_C: 60,
 };
 
+/**
+ * Shadow curve: the app's own heating curve, learned from the polls and only logged, never
+ * written. It answers whether running zone 1 in Flow mode on an app curve would beat the unit's
+ * curve, before anyone switches (see documentation/BRANCH_CURVE_MODE_AND_LEARNING_FIXES.md).
+ * These are learning parameters, not user preferences: nothing here changes what the unit does.
+ */
+export const SHADOW_CURVE_CONSTANTS = {
+    /** Older hours count half as much after this long, so the fit follows the season, days. */
+    HALF_LIFE_DAYS: 14,
+    /** Usable hours (decay-weighted) needed before the fit is reported. */
+    MIN_FIT_WEIGHT_HOURS: 24,
+    /** Polls an hour needs to be used (12 at the 5-minute poll). */
+    MIN_POLLS_PER_HOUR: 6,
+    /**
+     * Below this room-outdoor difference the hour is skipped: heat loss is small and sun or
+     * cooking dominate, so it says little about the curve, °C.
+     */
+    MIN_GRADIENT_C: 3,
+    /** Hours the shadow allows to close a room deficit when it says what it would set. */
+    RECOVERY_HOURS: 6,
+    /** Daily comparisons kept. */
+    HISTORY_DAYS: 30,
+};
+
 export const OPTIMIZATION_CONSTANTS = {
     MIN_SAVINGS_FOR_LEARNING: 0.05, // NOK/EUR etc
     MAX_RECONNECT_ATTEMPTS: 3,

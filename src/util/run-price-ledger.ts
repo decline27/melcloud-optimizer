@@ -81,6 +81,11 @@ export interface LedgerHour {
   /** Sum and count of the heat pump's power readings (W) from the polls, for the hourly mean. */
   powerWSum?: number;
   powerSamples?: number;
+  /** Polls that saw the compressor running for space heating (not hot water), for the heating duty. */
+  heatPolls?: number;
+  /** Sum and count of the flow (water) temperature on those polls, for the shadow curve. */
+  flowSum?: number;
+  flowSamples?: number;
 }
 
 export interface RunPriceLedger {
@@ -189,7 +194,9 @@ function writeLedger(settings: SettingsLike, ledger: RunPriceLedger, nowMs: numb
 
 /**
  * Record one device poll. Indoor and outdoor temperatures are optional; a reading is only kept
- * when both are finite, so the hourly means always pair up.
+ * when both are finite, so the hourly means always pair up. `spaceHeating` is given when the
+ * compressor ran for space heating on this poll, with the flow temperature if MELCloud had one,
+ * and null when it did not.
  */
 export function recordRunSample(
   settings: SettingsLike,
@@ -197,7 +204,8 @@ export function recordRunSample(
   running: boolean,
   indoorC?: number | null,
   outdoorC?: number | null,
-  powerW?: number | null
+  powerW?: number | null,
+  spaceHeating?: { flowC: number | null } | null
 ): void {
   const ledger = readLedger(settings);
   const key = String(hourStartMs(nowMs));
@@ -211,6 +219,14 @@ export function recordRunSample(
   if (Number.isFinite(powerW) && (powerW as number) >= 0) {
     next.powerWSum = (hour.powerWSum ?? 0) + (powerW as number);
     next.powerSamples = (hour.powerSamples ?? 0) + 1;
+  }
+  // null = polled, not space heating; undefined = a caller that does not track it.
+  if (spaceHeating !== undefined) {
+    next.heatPolls = (hour.heatPolls ?? 0) + (spaceHeating ? 1 : 0);
+    if (spaceHeating && Number.isFinite(spaceHeating.flowC)) {
+      next.flowSum = (hour.flowSum ?? 0) + (spaceHeating.flowC as number);
+      next.flowSamples = (hour.flowSamples ?? 0) + 1;
+    }
   }
   ledger.hours[key] = next;
   writeLedger(settings, ledger, nowMs);

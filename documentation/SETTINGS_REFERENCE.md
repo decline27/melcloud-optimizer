@@ -122,6 +122,10 @@ Raises need `flow_boost_raise_hours` without a new room high and at least `min_s
 Entering and raising wait out EXPENSIVE / VERY_EXPENSIVE hours unless the room is below the comfort
 minimum. If the zone leaves Flow mode outside the app, the boost is released without a write.
 
+The shadow curve (`shadow_curve`, not user-facing) learns an app-side heating curve from the polls
+and only logs what it would set; it has no settings and never writes to the unit. It uses
+`flow_boost_max_flow_c` as its cap.
+
 ---
 
 ## COP (Coefficient of Performance) Settings

@@ -49,6 +49,7 @@ import { resolvePriceThresholds } from './price-classifier';
 import { isRoomTargetMode, describeZoneMode, isThermostatChangeInert, getZoneOperationalState, ZoneOperationMode } from '../util/zone-mode';
 import { decideFlowBoost, parseFlowBoostState, flowBoostCost, FlowBoostDecision, FlowBoostCost } from './flow-boost';
 import { readRunPriceLedger, summarizeEnergyWindow } from '../util/run-price-ledger';
+import { parseShadowCurveModel, stepShadowCurve } from './shadow-curve';
 
 /** Homey setting holding the flow boost state (FlowBoostState). */
 const FLOW_BOOST_STATE_KEY = 'flow_boost_state';
@@ -56,6 +57,8 @@ const FLOW_BOOST_STATE_KEY = 'flow_boost_state';
 const FLOW_BOOST_LAST_SUMMARY_KEY = 'flow_boost_last_summary';
 /** Hours before a boost whose mean power is its cost baseline. */
 const FLOW_BOOST_BASELINE_HOURS = 3;
+/** Shadow curve model and daily comparison (shadow-curve.ts): learned and logged, never written. */
+const SHADOW_CURVE_KEY = 'shadow_curve';
 
 // Removed: DEFAULT_HOT_WATER_PEAK_HOURS now comes from HotWaterUsageLearner
 const MIN_SAVINGS_FOR_LEARNING = 0.05; // Minimum savings (SEK-equivalent) to trigger learning on no-change path
@@ -1152,6 +1155,7 @@ export class Optimizer {
       const tankResult = await this.optimizeTank(inputs, zone1Result, logger);
       const applied = await this.applySetpointChanges(zone1Result, zone2Result, tankResult, logger);
       await this.applyFlowBoost(inputs, zone1Result, applied, logger);
+      this.updateShadowCurve(inputs, zone1Result, applied, logger);
       const savings = await this.calculateCombinedSavings(zone1Result, zone2Result, tankResult, inputs, applied);
       this.updateThermalResponseAfterOptimization(inputs, zone1Result, applied, logger);
       return this.buildOptimizationResult(inputs, zone1Result, zone2Result, tankResult, savings, applied);
@@ -2779,6 +2783,62 @@ export class Optimizer {
       this.logger.error('Flow boost step failed', error);
       logger('flow_boost.error', { error: error instanceof Error ? error.message : String(error) });
       return null;
+    }
+  }
+
+  /**
+   * Shadow curve (see shadow-curve.ts): learns the house's heating curve from the polls and logs
+   * the water temperature an app curve would set now, next to what the unit's curve did. Never
+   * writes to the unit and never throws: it only gathers the data for a later decision.
+   */
+  private updateShadowCurve(
+    inputs: OptimizationInputs,
+    zone1Result: Zone1OptimizationResult,
+    applied: AppliedChanges,
+    logger: DecisionLogger
+  ): void {
+    if (!this.homey || !this.settingsLoader) return;
+    try {
+      const zoneTargetC = applied.zone1Applied ? zone1Result.targetTemp : (inputs.currentTarget ?? inputs.safeCurrentTarget);
+      const bandMidC = (inputs.constraintsBand.minTemp + inputs.constraintsBand.maxTemp) / 2;
+      const localNow = this.timeZoneHelper.getLocalTime().date;
+      const localDate = `${localNow.getUTCFullYear()}-${String(localNow.getUTCMonth() + 1).padStart(2, '0')}-${String(localNow.getUTCDate()).padStart(2, '0')}`;
+      const { model, report } = stepShadowCurve(
+        parseShadowCurveModel(this.homey.settings.get(SHADOW_CURVE_KEY)),
+        readRunPriceLedger(this.homey.settings),
+        {
+          nowMs: Date.now(),
+          localDate,
+          referenceC: Math.min(Number(zoneTargetC), bandMidC),
+          roomC: Number(inputs.currentTemp),
+          outdoorC: Number(inputs.outdoorTemp),
+          maxFlowC: this.settingsLoader.loadFlowBoostSettings().maxFlowC
+        }
+      );
+      this.homey.settings.set(SHADOW_CURVE_KEY, model);
+      const round = (v: number | null) => (v === null ? null : Math.round(v * 100) / 100);
+      const lastHour = report.newHours.length > 0 ? report.newHours[report.newHours.length - 1] : null;
+      logger('shadow_curve.hour', {
+        note: 'Logged only; nothing is written to the unit',
+        fit: report.fit
+          ? { k: round(report.fit.k), m: round(report.fit.m), rmsC: round(report.fit.rmsC), weightHours: round(report.fit.weight), samples: report.fit.samples }
+          : null,
+        holdFlowC: report.holdFlowC,
+        targetFlowC: report.targetFlowC,
+        hoursTakenIn: report.newHours.length,
+        lastHour: lastHour
+          ? {
+            curveFlowC: round(lastHour.flowC),
+            duty: round(lastHour.duty),
+            sameHeatFlowC: lastHour.flowC === null ? null : round(lastHour.roomC + lastHour.duty * (lastHour.flowC - lastHour.roomC)),
+            roomC: round(lastHour.roomC),
+            outdoorC: round(lastHour.outdoorC)
+          }
+          : null,
+        today: report.today
+      });
+    } catch (error) {
+      this.logger.error('Shadow curve step failed', error);
     }
   }
 

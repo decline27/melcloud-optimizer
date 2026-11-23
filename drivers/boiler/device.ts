@@ -56,6 +56,8 @@ interface EnergyData {
 
 module.exports = class BoilerDevice extends Homey.Device {
   private presenceService?: PresenceService;
+  /** Flow temperature from the last unit reading (sampleCompressor), for the shadow curve. */
+  private lastFlowC: number | null = null;
   private houseMeterService?: HouseMeterService;
   /** Compressor W/Hz measured with the house meter, once enough starts and stops were seen. */
   private measuredWPerHz: number | null = null;
@@ -1092,9 +1094,11 @@ module.exports = class BoilerDevice extends Homey.Device {
    * MELCloud did not report it.
    */
   private async sampleCompressor(): Promise<number | null> {
+    this.lastFlowC = null;
     if (!this.melCloudApi) return null;
     try {
       const readings = await this.melCloudApi.getUnitReadings(this.deviceId);
+      this.lastFlowC = readings.flowC;
       await this.publishWaterTemperatures(readings.flowC, readings.returnC);
       const hz = readings.hz;
       if (hz === null) return null;
@@ -1447,7 +1451,9 @@ module.exports = class BoilerDevice extends Homey.Device {
             running,
             Number.isFinite(room) && room > -39 ? room : null,
             Number.isFinite(outdoor) && outdoor > -39 ? outdoor : null,
-            Number.isFinite(powerW) ? powerW : null
+            Number.isFinite(powerW) ? powerW : null,
+            // Space heating only: a hot water run's flow temperature says nothing about the house.
+            running && [2, 7, 11].includes(deviceState.OperationMode) ? { flowC: this.lastFlowC } : null
           );
         } catch (ledgerErr) {
           this.logger.error('Failed to record run sample', ledgerErr as Error);
