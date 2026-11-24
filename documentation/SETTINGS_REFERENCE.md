@@ -122,6 +122,38 @@ Raises need `flow_boost_raise_hours` without a new room high and at least `min_s
 Entering and raising wait out EXPENSIVE / VERY_EXPENSIVE hours unless the room is below the comfort
 minimum. If the zone leaves Flow mode outside the app, the boost is released without a write.
 
+### Price shifting (Curve mode)
+
+Coast in expensive hours and preheat before price peaks (`src/services/price-shift.ts`). Both off
+by default, read fresh on every run. The hours are ranked by the app itself over
+`preheat_horizon_hours` either side of now (the Tibber/ENTSO-E price tiers called a 4.0-4.5 SEK
+evening peak "moderate"), compared with the grid fee that is not already in the prices. Coast
+state is kept in `price_coast_state` (not user-facing).
+
+| Setting Key | Default | Range | Description |
+|-------------|---------|-------|-------------|
+| `price_shift_coast_enabled` | false | bool | Pause heating in expensive hours while the room is at or above the middle of the comfort band |
+| `price_shift_coast_step_c` | 3 | 1-6°C | Largest move of the one write that starts a coast and the one that ends it (replaces `temp_step_max` for those two writes only) |
+| `price_shift_coast_drop_c` | 0.5 | 0.5-2°C | The coast ends once the room has fallen this much since it started |
+| `price_shift_preheat_enabled` | false | bool | Run a flow boost in cheap hours before a peak (works with `flow_boost_enabled` on or off) |
+| `price_shift_preheat_lift_c` | 1 | 0.5-2°C | Preheat aims this far above the middle of the comfort band, never above its top |
+| `price_shift_preheat_min_ratio` | 1.25 | 1-2 | Delivered price ratio, peak to now, needed before preheating |
+| `preheat_horizon_hours` | 12 | 4-24 h | Hours either side of now that are ranked; how far ahead a peak counts |
+| `preheat_cheap_percentile` | 0.25 | 0.05-0.5 | Share of the ranked hours counted cheap; the same share at the top counts expensive |
+
+Coast: target = room - `curve_gate_off_offset_c`, rounded down to the setpoint grid, never below
+the comfort minimum, and only if one write can get there. Ends (target back to the value it
+replaced) when the hours stop being expensive, the room has dropped `price_shift_coast_drop_c`,
+the mode changes, or a boost starts. If the zone is still heating a run later, the coast is
+abandoned and not retried until the expensive stretch ends. Checked hourly: between checks the
+unit's own thermostat at the coast target is the limit.
+
+Preheat: a flow boost of kind `preheat` (same cap and step as the flow boost), entered at once
+from a room at or below the band middle in a cheap hour with a peak ahead whose delivered ratio
+clears `price_shift_preheat_min_ratio`. It ends when the room is within
+`flow_boost_exit_margin_c` of its target or the cheap hours end (it carries on as a comfort boost
+if the room is still a comfort deficit).
+
 The shadow curve (`shadow_curve`, not user-facing) learns an app-side heating curve from the polls
 and only logs what it would set; it has no settings and never writes to the unit. It uses
 `flow_boost_max_flow_c` as its cap.

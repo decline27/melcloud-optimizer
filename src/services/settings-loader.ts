@@ -1,6 +1,7 @@
 import { HomeyLogger } from '../util/logger';
-import { COMFORT_CONSTANTS, PRICE_CONSTANTS, FLOW_BOOST_CONSTANTS } from '../constants';
+import { COMFORT_CONSTANTS, PRICE_CONSTANTS, FLOW_BOOST_CONSTANTS, PRICE_SHIFT_CONSTANTS } from '../constants';
 import type { FlowBoostSettings } from './flow-boost';
+import type { PriceShiftSettings } from './price-shift';
 import { HomeyApp } from '../types';
 import { validateNumber } from '../util/validation';
 import { NightSetbackSettings } from '../util/night-setback';
@@ -240,6 +241,24 @@ export class SettingsLoader {
             maxFlowC: this.getNumber('flow_boost_max_flow_c', d.DEFAULT_MAX_FLOW_C, { min: 30, max: 55 }),
             exitMarginC: this.getNumber('flow_boost_exit_margin_c', d.DEFAULT_EXIT_MARGIN_C, { min: 0, max: 2 }),
             raiseHours: this.getNumber('flow_boost_raise_hours', d.DEFAULT_RAISE_HOURS, { min: 1, max: 6 }),
+        };
+    }
+
+    /**
+     * Price shifting (Curve mode): coast in expensive hours, preheat before peaks. The cheap share
+     * is the existing `preheat_cheap_percentile`. Read fresh on every optimizer run.
+     */
+    loadPriceShiftSettings(): PriceShiftSettings {
+        const d = PRICE_SHIFT_CONSTANTS;
+        return {
+            coastEnabled: this.getBoolean('price_shift_coast_enabled', d.DEFAULT_COAST_ENABLED) === true,
+            preheatEnabled: this.getBoolean('price_shift_preheat_enabled', d.DEFAULT_PREHEAT_ENABLED) === true,
+            cheapShare: this.getNumber('preheat_cheap_percentile', PRICE_CONSTANTS.DEFAULT_CHEAP_PERCENTILE, { min: 0.05, max: 0.5 }),
+            horizonHours: this.getNumber('preheat_horizon_hours', d.DEFAULT_HORIZON_HOURS, { min: 4, max: 24 }),
+            coastStepC: this.getNumber('price_shift_coast_step_c', d.DEFAULT_COAST_STEP_C, { min: 1, max: 6 }),
+            coastDropC: this.getNumber('price_shift_coast_drop_c', d.DEFAULT_COAST_DROP_C, { min: 0.5, max: 2 }),
+            preheatLiftC: this.getNumber('price_shift_preheat_lift_c', d.DEFAULT_PREHEAT_LIFT_C, { min: 0.5, max: 2 }),
+            preheatMinRatio: this.getNumber('price_shift_preheat_min_ratio', d.DEFAULT_PREHEAT_MIN_RATIO, { min: 1, max: 2 }),
         };
     }
 

@@ -208,12 +208,77 @@ describe('parseFlowBoostState', () => {
     expect(parseFlowBoostState({ active: true })).toEqual({ active: false, deficitSinceMs: null });
   });
 
-  it('round-trips an active state', () => {
-    expect(parseFlowBoostState(JSON.parse(JSON.stringify(active())))).toEqual(active());
+  it('round-trips an active state, reading a state without a kind as a comfort boost', () => {
+    expect(parseFlowBoostState(JSON.parse(JSON.stringify(active())))).toEqual({ ...active(), kind: 'comfort' });
+    const preheat = active({ kind: 'preheat' });
+    expect(parseFlowBoostState(JSON.parse(JSON.stringify(preheat)))).toEqual(preheat);
   });
 
   it('carries over a state saved before bestRoomC existed', () => {
     const old = { active: true, deficitSinceMs: null, startedAtMs: 1, lastWriteAtMs: 5, flowTargetC: 44, roomAtLastWriteC: 18.5 };
     expect(parseFlowBoostState(old)).toMatchObject({ active: true, flowTargetC: 44, bestRoomC: 18.5, lastProgressAtMs: 5 });
+  });
+});
+
+describe('decideFlowBoost: preheat', () => {
+  // Band 19-23 (middle 21, preheat target 22), curve at 40 °C water, cheap night hour before a peak.
+  const open = { enabled: true, window: true, liftC: 1, windowReason: 'cheap hour (2.67), peak 5.06 ahead, delivered ratio 1.90' };
+  const shut = { ...open, window: false, windowReason: 'normal hour (3.60)' };
+  const pre = (over: Partial<FlowBoostInput> = {}) =>
+    input({ comfortMinC: 19, comfortMaxC: 23, zoneTargetC: 23, roomC: 20.5, measuredFlowC: 40, preheat: open, ...over });
+
+  it('enters at once in a cheap hour before a peak, from a room at or below the middle of the band', () => {
+    const d = decideFlowBoost(pre(), INITIAL_FLOW_BOOST_STATE, settings);
+    expect(d.action).toBe('enter');
+    expect(d.flowTargetC).toBe(42);
+    expect(d.state.kind).toBe('preheat');
+    expect(d.reason).toContain('Preheat');
+  });
+
+  it('works with the comfort boost switched off', () => {
+    expect(decideFlowBoost(pre(), INITIAL_FLOW_BOOST_STATE, { ...settings, enabled: false }).action).toBe('enter');
+  });
+
+  it('does not enter when the window is shut, preheat is off, the room is above the middle, or not in Curve mode', () => {
+    expect(decideFlowBoost(pre({ preheat: shut }), INITIAL_FLOW_BOOST_STATE, settings).action).toBe('none');
+    expect(decideFlowBoost(pre({ preheat: { ...open, enabled: false } }), INITIAL_FLOW_BOOST_STATE, settings).action).toBe('none');
+    expect(decideFlowBoost(pre({ preheat: null }), INITIAL_FLOW_BOOST_STATE, settings).action).toBe('none');
+    const warm = decideFlowBoost(pre({ roomC: 21.5 }), INITIAL_FLOW_BOOST_STATE, settings);
+    expect(warm.action).toBe('none');
+    expect(warm.reason).toContain('no preheat');
+    expect(decideFlowBoost(pre({ zoneMode: 0 }), INITIAL_FLOW_BOOST_STATE, settings).action).toBe('none');
+  });
+
+  it('exits when the cheap hours end, and when the room reaches the preheat target', () => {
+    const running = active({ kind: 'preheat', flowTargetC: 42 });
+    const over = decideFlowBoost(pre({ zoneMode: 1, preheat: shut }), running, settings);
+    expect(over.action).toBe('exit');
+    expect(over.reason).toContain('Cheap hours over');
+    const done = decideFlowBoost(pre({ zoneMode: 1, roomC: 21.5 }), running, settings);
+    expect(done.action).toBe('exit');
+    expect(done.reason).toContain('Preheat done');
+  });
+
+  it('keeps going as a comfort boost when the window shuts with the room still well below target', () => {
+    const running = active({ kind: 'preheat', flowTargetC: 42 });
+    const d = decideFlowBoost(pre({ zoneMode: 1, roomC: 19, preheat: shut }), running, settings);
+    expect(d.action).toBe('hold');
+    expect(d.state.kind).toBe('comfort');
+  });
+
+  it('turns a comfort boost that has recovered into a preheat inside the window, and exits it otherwise', () => {
+    const comfort = active({ kind: 'comfort', flowTargetC: 44 });
+    const into = decideFlowBoost(pre({ zoneMode: 1, roomC: 20.5 }), comfort, settings);
+    expect(into.action).toBe('hold');
+    expect(into.state.kind).toBe('preheat');
+    const out = decideFlowBoost(pre({ zoneMode: 1, roomC: 20.5, preheat: shut }), comfort, settings);
+    expect(out.action).toBe('exit');
+  });
+
+  it('raises a stalled preheat even in what the price tiers call an expensive hour', () => {
+    const running = active({ kind: 'preheat', flowTargetC: 42, bestRoomC: 20.5 });
+    const d = decideFlowBoost(pre({ zoneMode: 1, priceExpensive: true }), running, settings);
+    expect(d.action).toBe('raise');
+    expect(d.flowTargetC).toBe(44);
   });
 });

@@ -187,6 +187,29 @@ export const SHADOW_CURVE_CONSTANTS = {
     HISTORY_DAYS: 30,
 };
 
+/**
+ * Price shifting in Curve mode (src/services/price-shift.ts): coast in expensive hours, preheat
+ * (as a flow boost) in cheap hours before a peak. Defaults only; every value is a user setting.
+ */
+export const PRICE_SHIFT_CONSTANTS = {
+    /** Off unless the user turns them on. */
+    DEFAULT_COAST_ENABLED: false,
+    DEFAULT_PREHEAT_ENABLED: false,
+    /** Hours ranked either side of now, and how far ahead a peak counts. */
+    DEFAULT_HORIZON_HOURS: 12,
+    /**
+     * Largest setpoint move of one coast write. The target has to cross the room in one write:
+     * from the top of a 19-23 °C band to 1 °C below a 21 °C room is 3 °C.
+     */
+    DEFAULT_COAST_STEP_C: 3,
+    /** The coast ends once the room has fallen this far since it started, °C. */
+    DEFAULT_COAST_DROP_C: 0.5,
+    /** Preheat aims this far above the middle of the comfort band. Tibber's envelope is +1 K up. */
+    DEFAULT_PREHEAT_LIFT_C: 1,
+    /** Delivered peak-to-now ratio before preheating pays: about 1.17-1.3 for +1 K (2026-08-01 research). */
+    DEFAULT_PREHEAT_MIN_RATIO: 1.25,
+};
+
 export const OPTIMIZATION_CONSTANTS = {
     MIN_SAVINGS_FOR_LEARNING: 0.05, // NOK/EUR etc
     MAX_RECONNECT_ATTEMPTS: 3,

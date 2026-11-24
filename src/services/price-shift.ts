@@ -1,0 +1,308 @@
+/**
+ * Price shifting for space heating in Curve mode: pause (coast) in expensive hours, and heat
+ * ahead (preheat, as a flow boost - see flow-boost.ts) in cheap hours before a price peak.
+ *
+ * Why this exists: in Curve mode the zone setpoint is only an on/off gate and the curve decides
+ * how much heat flows. The optimizer's normal setpoint moves of one step per hour never crossed
+ * the room temperature, so the pump drew the same power at 2.7 and 4.4 SEK/kWh (live week to
+ * 2026-11-24, setpoint 21-23 °C, room 18-20.5 °C). And the price tiers it used called the
+ * 4.0-4.5 SEK evening peak "moderate". So this module ranks the hours itself.
+ *
+ *  - Ranking: every known hourly price from `horizonHours` before this hour to `horizonHours`
+ *    after it. The cheapest `cheapShare` of them is cheap, the same share at the top expensive.
+ *    Prices are compared with the per-kWh adder that is not already in them (`gridFee`), since a
+ *    ratio of delivered prices is what pays.
+ *  - Coast: an expensive hour, Curve mode, no boost running, and the room at or above the middle
+ *    of the comfort band. The setpoint goes below the room by the curve stop margin (rounded
+ *    down to the setpoint grid) in one write, and back to the target it replaced in one write
+ *    when the expensive hours end or the room has fallen `coastDropC`. Never below the comfort
+ *    minimum. The check runs hourly, so between checks the unit's own thermostat at the coast
+ *    setpoint is the backstop.
+ *  - Preheat window: a cheap hour, an expensive hour within `horizonHours`, and the delivered
+ *    ratio between them at least `preheatMinRatio` (the extra heat is bought at full price, and
+ *    hotter water costs COP). The flow boost uses it.
+ *
+ * Pure: no I/O. The optimizer persists the state and performs the writes.
+ */
+
+import { analysePriceSpread } from '../util/price-spread';
+import { ZoneOperationMode } from '../util/zone-mode';
+
+export interface PriceShiftSettings {
+  coastEnabled: boolean;
+  preheatEnabled: boolean;
+  /** Share of the ranked hours counted as cheap, and the same share at the top as expensive. */
+  cheapShare: number;
+  /** Hours before and after now that are ranked; also how far ahead a peak counts. */
+  horizonHours: number;
+  /** Largest setpoint move of one coast write (start or end), °C. */
+  coastStepC: number;
+  /** End the coast once the room has fallen this far since it started, °C. */
+  coastDropC: number;
+  /** Preheat aims this far above the middle of the comfort band (never above its top), °C. */
+  preheatLiftC: number;
+  /** Delivered price ratio, peak to now, needed before buying extra heat now. */
+  preheatMinRatio: number;
+}
+
+export interface HourPrice {
+  time: string;
+  price: number;
+}
+
+export interface PriceWindow {
+  /** Hours ranked. */
+  hours: number;
+  currentPrice: number | null;
+  /** Highest price still counted as cheap, and lowest counted as expensive. */
+  cheapAtOrBelow: number | null;
+  expensiveAtOrAbove: number | null;
+  isCheap: boolean;
+  isExpensive: boolean;
+  /** Highest expensive-hour price after this hour, within the horizon. */
+  upcomingPeakPrice: number | null;
+  /** (peak + adder) / (now + adder). */
+  peakRatio: number | null;
+  /** Expensive now and the spread is large enough to be worth retiming. */
+  coastWorth: boolean;
+  /** Cheap now, a peak ahead, and the ratio pays for the extra heat. */
+  preheatWorth: boolean;
+  reason: string;
+}
+
+const HOUR_MS = 3600000;
+
+function hourStart(ms: number): number {
+  return Math.floor(ms / HOUR_MS) * HOUR_MS;
+}
+
+/**
+ * Ranks the hourly prices around now. `prices` are hourly means (quarter-hours already
+ * aggregated, as `TibberPriceInfo.prices` are). Too few hours, or no price for this hour, gives
+ * a window that is neither cheap nor expensive.
+ */
+export function classifyPriceWindow(
+  prices: HourPrice[],
+  nowMs: number,
+  options: { horizonHours: number; cheapShare: number; gridFee: number; preheatMinRatio: number }
+): PriceWindow {
+  const nowHour = hourStart(nowMs);
+  const fromMs = nowHour - options.horizonHours * HOUR_MS;
+  const toMs = nowHour + options.horizonHours * HOUR_MS;
+  const byHour = new Map<number, number>();
+  for (const p of prices ?? []) {
+    const t = Date.parse(p?.time);
+    if (!Number.isFinite(t) || typeof p.price !== 'number' || !Number.isFinite(p.price)) continue;
+    const h = hourStart(t);
+    if (h >= fromMs && h <= toMs) byHour.set(h, p.price);
+  }
+  const currentPrice = byHour.has(nowHour) ? (byHour.get(nowHour) as number) : null;
+  const none = (reason: string): PriceWindow => ({
+    hours: byHour.size,
+    currentPrice,
+    cheapAtOrBelow: null,
+    expensiveAtOrAbove: null,
+    isCheap: false,
+    isExpensive: false,
+    upcomingPeakPrice: null,
+    peakRatio: null,
+    coastWorth: false,
+    preheatWorth: false,
+    reason
+  });
+  // Half the window, at least, so a ranking is not made from a handful of hours.
+  if (byHour.size < options.horizonHours) return none(`only ${byHour.size} priced hours around now`);
+  if (currentPrice === null) return none('no price for this hour');
+
+  const sorted = [...byHour.values()].sort((a, b) => a - b);
+  const last = sorted.length - 1;
+  const cheapAtOrBelow = sorted[Math.floor(last * options.cheapShare)];
+  const expensiveAtOrAbove = sorted[Math.ceil(last * (1 - options.cheapShare))];
+  // A flat day: everything would be both cheap and expensive.
+  if (expensiveAtOrAbove <= cheapAtOrBelow) return none('prices flat around now');
+
+  const isCheap = currentPrice <= cheapAtOrBelow;
+  const isExpensive = currentPrice >= expensiveAtOrAbove;
+  const fee = Number.isFinite(options.gridFee) ? Math.max(0, options.gridFee) : 0;
+
+  let upcomingPeakPrice: number | null = null;
+  for (const [h, price] of byHour) {
+    if (h > nowHour && price >= expensiveAtOrAbove && (upcomingPeakPrice === null || price > upcomingPeakPrice)) {
+      upcomingPeakPrice = price;
+    }
+  }
+  const peakRatio = upcomingPeakPrice !== null && currentPrice + fee > 0
+    ? (upcomingPeakPrice + fee) / (currentPrice + fee)
+    : null;
+  const spread = analysePriceSpread([...byHour.values()].map(price => ({ price })), { fixedAdderPerKwh: fee });
+  const coastWorth = isExpensive && spread.worthRetiming;
+  const preheatWorth = isCheap && peakRatio !== null && peakRatio >= options.preheatMinRatio;
+
+  const fmt = (v: number) => v.toFixed(2);
+  const reason = isExpensive
+    ? `expensive hour (${fmt(currentPrice)} >= ${fmt(expensiveAtOrAbove)})`
+    : isCheap
+      ? upcomingPeakPrice === null
+        ? `cheap hour (${fmt(currentPrice)}), no peak in the next ${options.horizonHours} h`
+        : `cheap hour (${fmt(currentPrice)}), peak ${fmt(upcomingPeakPrice)} ahead, delivered ratio ${(peakRatio as number).toFixed(2)}` +
+          (preheatWorth ? '' : ` < ${options.preheatMinRatio}`)
+      : `normal hour (${fmt(currentPrice)}, cheap <= ${fmt(cheapAtOrBelow)}, expensive >= ${fmt(expensiveAtOrAbove)})`;
+
+  return {
+    hours: byHour.size,
+    currentPrice,
+    cheapAtOrBelow,
+    expensiveAtOrAbove,
+    isCheap,
+    isExpensive,
+    upcomingPeakPrice,
+    peakRatio,
+    coastWorth,
+    preheatWorth,
+    reason
+  };
+}
+
+export interface CoastState {
+  active: boolean;
+  startedAtMs?: number;
+  /** Room when the coast started, °C. */
+  startRoomC?: number;
+  /** The zone target the coast replaced; restored when it ends, °C. */
+  restoreTargetC?: number;
+  coastTargetC?: number;
+  /** A coast that did not stop the unit: no new coast until the expensive hours are over. */
+  blockedUntilNotExpensive?: boolean;
+}
+
+export const INITIAL_COAST_STATE: CoastState = { active: false };
+
+export function parseCoastState(raw: unknown): CoastState {
+  if (!raw || typeof raw !== 'object') return { ...INITIAL_COAST_STATE };
+  const r = raw as Record<string, unknown>;
+  const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
+  const blocked = r.blockedUntilNotExpensive === true ? { blockedUntilNotExpensive: true } : {};
+  const active = r.active === true &&
+    num(r.startRoomC) !== undefined && num(r.restoreTargetC) !== undefined && num(r.coastTargetC) !== undefined;
+  if (!active) return { active: false, ...blocked };
+  return {
+    active: true,
+    startedAtMs: num(r.startedAtMs),
+    startRoomC: num(r.startRoomC),
+    restoreTargetC: num(r.restoreTargetC),
+    coastTargetC: num(r.coastTargetC),
+    ...blocked
+  };
+}
+
+export interface CoastInput {
+  nowMs: number;
+  zoneMode: number | undefined;
+  /** Zone 1 is space heating right now. */
+  zoneHeating: boolean;
+  roomC: number;
+  /** The zone target on the unit now, °C. */
+  currentTargetC: number;
+  comfortMinC: number;
+  comfortMaxC: number;
+  /** Room above the setpoint at which the unit stops heating in Curve mode, °C. */
+  gateOffsetC: number;
+  /** Setpoint grid (rounding step), °C. */
+  gridStepC: number;
+  boostActive: boolean;
+  /** Minutes the unit gets to react before a coast that left it heating is called failed. */
+  reactMinutes: number;
+  window: PriceWindow;
+}
+
+export type CoastAction = 'none' | 'start' | 'hold' | 'end';
+
+export interface CoastDecision {
+  action: CoastAction;
+  /** Zone target to propose for start, hold and end, °C. */
+  targetC?: number;
+  reason: string;
+  /** State to persist once the write (if any) is confirmed. */
+  state: CoastState;
+  /** An end because the coast did not stop the unit. */
+  failed?: boolean;
+}
+
+const EPS = 1e-6;
+
+export function decideCoast(input: CoastInput, previous: CoastState, settings: PriceShiftSettings): CoastDecision {
+  const { roomC, window } = input;
+  const fmt = (v: number) => v.toFixed(1);
+  const bandMidC = (input.comfortMinC + input.comfortMaxC) / 2;
+  // The block lasts while the hours stay expensive; it clears on the first other hour.
+  const blocked = previous.blockedUntilNotExpensive === true && window.isExpensive;
+  const idle: CoastState = blocked ? { active: false, blockedUntilNotExpensive: true } : { active: false };
+
+  if (!Number.isFinite(roomC)) {
+    return previous.active
+      ? { action: 'hold', targetC: previous.coastTargetC, reason: 'Room temperature unavailable; holding the coast', state: previous }
+      : { action: 'none', reason: 'Room temperature unavailable', state: idle };
+  }
+
+  if (previous.active) {
+    const restore = previous.restoreTargetC as number;
+    const startRoomC = previous.startRoomC as number;
+    const coastTargetC = previous.coastTargetC as number;
+    const end = (reason: string, failed = false): CoastDecision => ({
+      action: 'end',
+      targetC: restore,
+      reason: `${reason}; target back to ${fmt(restore)}°C`,
+      state: failed ? { active: false, blockedUntilNotExpensive: true } : { active: false },
+      ...(failed ? { failed: true } : {})
+    });
+    if (!settings.coastEnabled) return end('Coasting turned off');
+    if (input.zoneMode !== ZoneOperationMode.Curve) return end('Zone 1 left Curve mode');
+    if (input.boostActive) return end('Flow boost running');
+    if (!window.isExpensive) return end(`Expensive hours over (${window.reason})`);
+    if (roomC <= startRoomC - settings.coastDropC + EPS) {
+      return end(`Room fell ${fmt(startRoomC)} -> ${fmt(roomC)}°C while coasting`);
+    }
+    if (roomC < input.comfortMinC) return end(`Room ${fmt(roomC)}°C below the comfort minimum`);
+    const sinceMin = previous.startedAtMs !== undefined ? (input.nowMs - previous.startedAtMs) / 60000 : Infinity;
+    if (input.zoneHeating && sinceMin >= input.reactMinutes && roomC > coastTargetC + EPS) {
+      return end(`Unit still heating ${Math.round(sinceMin)} min after the target went to ${fmt(coastTargetC)}°C with the room at ${fmt(roomC)}°C; coast did not stop it`, true);
+    }
+    return {
+      action: 'hold',
+      targetC: coastTargetC,
+      reason: `Coasting at ${fmt(coastTargetC)}°C through an expensive hour (room ${fmt(startRoomC)} -> ${fmt(roomC)}°C, ends at ${fmt(startRoomC - settings.coastDropC)}°C)`,
+      state: previous
+    };
+  }
+
+  if (!settings.coastEnabled) return { action: 'none', reason: 'Coasting off', state: idle };
+  if (blocked) return { action: 'none', reason: 'A coast this expensive stretch did not stop the unit; not retrying until it ends', state: idle };
+  if (input.zoneMode !== ZoneOperationMode.Curve) return { action: 'none', reason: 'Zone 1 not in Curve mode', state: idle };
+  if (input.boostActive) return { action: 'none', reason: 'Flow boost running', state: idle };
+  if (!window.isExpensive) return { action: 'none', reason: `Not an expensive hour (${window.reason})`, state: idle };
+  if (!window.coastWorth) return { action: 'none', reason: 'Expensive hour, but the price spread is too small to matter', state: idle };
+  if (roomC < bandMidC) {
+    return { action: 'none', reason: `Expensive hour, but room ${fmt(roomC)}°C is below the ${fmt(bandMidC)}°C middle of the comfort range`, state: idle };
+  }
+  const step = input.gridStepC > 0 ? input.gridStepC : 0.5;
+  // Rounded down: rounding up could leave the target too close to the room to stop the unit.
+  const coastTargetC = Math.floor((roomC - input.gateOffsetC) / step + EPS) * step;
+  if (coastTargetC < input.comfortMinC - EPS) {
+    return { action: 'none', reason: `Expensive hour, but a target low enough to stop the unit (${fmt(coastTargetC)}°C) is below the comfort minimum`, state: idle };
+  }
+  if (coastTargetC >= input.currentTargetC - EPS) {
+    return { action: 'none', reason: `Expensive hour; target ${fmt(input.currentTargetC)}°C already at or below ${fmt(coastTargetC)}°C`, state: idle };
+  }
+  return {
+    action: 'start',
+    targetC: coastTargetC,
+    reason: `Expensive hour (${window.reason}), room ${fmt(roomC)}°C: coasting, target ${fmt(input.currentTargetC)} -> ${fmt(coastTargetC)}°C`,
+    state: {
+      active: true,
+      startedAtMs: input.nowMs,
+      startRoomC: roomC,
+      restoreTargetC: input.currentTargetC,
+      coastTargetC
+    }
+  };
+}

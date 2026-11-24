@@ -50,6 +50,7 @@ import { isRoomTargetMode, describeZoneMode, isThermostatChangeInert, getZoneOpe
 import { decideFlowBoost, parseFlowBoostState, flowBoostCost, FlowBoostDecision, FlowBoostCost } from './flow-boost';
 import { readRunPriceLedger, summarizeEnergyWindow } from '../util/run-price-ledger';
 import { parseShadowCurveModel, stepShadowCurve } from './shadow-curve';
+import { classifyPriceWindow, decideCoast, parseCoastState, CoastDecision, CoastState, PriceWindow } from './price-shift';
 
 /** Homey setting holding the flow boost state (FlowBoostState). */
 const FLOW_BOOST_STATE_KEY = 'flow_boost_state';
@@ -59,6 +60,8 @@ const FLOW_BOOST_LAST_SUMMARY_KEY = 'flow_boost_last_summary';
 const FLOW_BOOST_BASELINE_HOURS = 3;
 /** Shadow curve model and daily comparison (shadow-curve.ts): learned and logged, never written. */
 const SHADOW_CURVE_KEY = 'shadow_curve';
+/** Settings key for the coast state (price-shift.ts). */
+const PRICE_COAST_STATE_KEY = 'price_coast_state';
 
 // Removed: DEFAULT_HOT_WATER_PEAK_HOURS now comes from HotWaterUsageLearner
 const MIN_SAVINGS_FOR_LEARNING = 0.05; // Minimum savings (SEK-equivalent) to trigger learning on no-change path
@@ -149,6 +152,8 @@ interface OptimizationInputs {
    * interpreted as, or learned from as, a room target.
    */
   roomTargetIsRoomTemp: boolean;
+  /** Hours ranked around now for coasting and preheating (price-shift.ts). */
+  priceWindow?: PriceWindow;
 }
 
 interface Zone1OptimizationResult {
@@ -174,6 +179,8 @@ interface Zone1OptimizationResult {
   safeCurrentTarget: number;
   indoorTemp: number | undefined;
   outdoorTemp: number;
+  /** This run's coast decision (price-shift.ts); persisted after the write is confirmed. */
+  coast?: CoastDecision | null;
 }
 
 interface AppliedChanges {
@@ -1150,10 +1157,12 @@ export class Optimizer {
 
     try {
       const inputs = await this.collectOptimizationInputs(logger);
+      inputs.priceWindow = this.computePriceWindow(inputs, logger);
       const zone1Result = await this.optimizeZone1(inputs, logger);
       const zone2Result = await this.optimizeZone2(inputs, zone1Result, logger);
       const tankResult = await this.optimizeTank(inputs, zone1Result, logger);
       const applied = await this.applySetpointChanges(zone1Result, zone2Result, tankResult, logger);
+      this.commitCoast(inputs, zone1Result, applied, logger);
       await this.applyFlowBoost(inputs, zone1Result, applied, logger);
       this.updateShadowCurve(inputs, zone1Result, applied, logger);
       const savings = await this.calculateCombinedSavings(zone1Result, zone2Result, tankResult, inputs, applied);
@@ -1792,7 +1801,42 @@ export class Optimizer {
 
     let expectedDelta = 0;
     const finalConstraintsBand = this.getCurrentComfortBand();
-    const zone1FinalConstraints = applySetpointConstraints({
+    // Coasting (price-shift.ts): in Curve mode the target must cross the room to stop the unit,
+    // and back to restart it, each in one write, so coast writes use the coast step setting as
+    // their ramp limit. Everything else about the constraints still applies.
+    const coastStepC = this.settingsLoader?.loadPriceShiftSettings().coastStepC ?? this.getZone1Constraints().tempStep;
+    const coastConstraints = (proposedC: number) => applySetpointConstraints({
+      proposedC,
+      currentTargetC: safeCurrentTarget,
+      minC: finalConstraintsBand.minTemp,
+      maxC: finalConstraintsBand.maxTemp,
+      stepC: this.getZone1Constraints().tempStep,
+      deadbandC: this.getZone1Constraints().deadband,
+      minChangeMinutes: this.minSetpointChangeMinutes,
+      lastChangeMs: this.getZone1State().timestamp,
+      maxDeltaPerChangeC: Math.max(this.getZone1Constraints().tempStep, coastStepC)
+    });
+    let coast = this.decideCoastForRun(inputs);
+    if (coast?.action === 'start') {
+      // Only start if one write gets the target low enough to stop the unit.
+      const check = coastConstraints(coast.targetC as number);
+      const stopsBelowC = (currentTemp as number) - this.thermalController.getCurveGateOffset() + 1e-6;
+      if (!check.changed || check.lockoutActive || check.constrainedC > stopsBelowC) {
+        coast = {
+          action: 'none',
+          reason: `${coast.reason}; not started: one write reaches only ${check.constrainedC}°C (${check.reason}), ` +
+            `not below ${stopsBelowC.toFixed(1)}°C. Raise the coast step setting to allow it`,
+          state: { active: false }
+        };
+      }
+    }
+    const coastWrite = coast?.action === 'start' || coast?.action === 'hold' || coast?.action === 'end';
+    if (coastWrite) {
+      targetTemp = coast!.targetC as number;
+      desiredTarget = targetTemp;
+      adjustmentReason += ` + Coast ${coast!.action}: ${coast!.reason}`;
+    }
+    const zone1FinalConstraints = coastWrite ? coastConstraints(targetTemp) : applySetpointConstraints({
       proposedC: targetTemp,
       currentTargetC: safeCurrentTarget,
       minC: finalConstraintsBand.minTemp,
@@ -1846,7 +1890,7 @@ export class Optimizer {
     // applying a new zone1 setpoint is physically a no-op and only causes pointless MELCloud churn.
     // This is inert during heating season: the room is within/below the band whenever the pump can
     // actually heat, so the gate never blocks a real adjustment.
-    const roomAboveBand =
+    const roomAboveBand = !coastWrite &&
       Number.isFinite(currentTemp as number) && (currentTemp as number) > constraintsBand.maxTemp;
     if (roomAboveBand) {
       const idleNote = deviceState?.IdleZone1 === true ? ', zone1 idle' : '';
@@ -1867,7 +1911,8 @@ export class Optimizer {
       marginC: inertMarginC,
       gateOffC: this.thermalController.getCurveGateOffset()
     });
-    const thermostatHold = !roomAboveBand && zone1FinalConstraints.changed && inertTo(targetTemp) && inertTo(desiredTarget);
+    // A coast write is never held: its end must restore the target even with the room below it.
+    const thermostatHold = !coastWrite && !roomAboveBand && zone1FinalConstraints.changed && inertTo(targetTemp) && inertTo(desiredTarget);
     if (thermostatHold) {
       const heating = (currentTemp as number) < targetTemp;
       adjustmentReason += ` | Room ${(currentTemp as number).toFixed(1)}°C ${heating ? 'below' : 'above'} both ` +
@@ -1896,7 +1941,8 @@ export class Optimizer {
       planningBias: scaledPlanningBias,
       safeCurrentTarget,
       indoorTemp: currentTemp,
-      outdoorTemp
+      outdoorTemp,
+      coast
     };
   }
 
@@ -2645,6 +2691,116 @@ export class Optimizer {
     return changes;
   }
 
+  /**
+   * Ranks the hours around now for coasting and preheating (price-shift.ts). Prices compared
+   * with the grid fee that is not already in them. Never throws.
+   */
+  private computePriceWindow(inputs: OptimizationInputs, logger: DecisionLogger): PriceWindow | undefined {
+    if (!this.settingsLoader) return undefined;
+    try {
+      const shift = this.settingsLoader.loadPriceShiftSettings();
+      const window = classifyPriceWindow(inputs.priceData.prices ?? [], Date.now(), {
+        horizonHours: shift.horizonHours,
+        cheapShare: shift.cheapShare,
+        gridFee: this.getGridFee(),
+        preheatMinRatio: shift.preheatMinRatio
+      });
+      if (shift.coastEnabled || shift.preheatEnabled) {
+        logger('price_shift.window', {
+          reason: window.reason,
+          hours: window.hours,
+          currentPrice: window.currentPrice,
+          cheapAtOrBelow: window.cheapAtOrBelow,
+          expensiveAtOrAbove: window.expensiveAtOrAbove,
+          peakRatio: window.peakRatio,
+          coastWorth: window.coastWorth,
+          preheatWorth: window.preheatWorth
+        });
+      }
+      return window;
+    } catch (error) {
+      this.logger.error('Price window failed', error);
+      return undefined;
+    }
+  }
+
+  /** This run's coast decision, or null when coasting is off and nothing is pending. Never throws. */
+  private decideCoastForRun(inputs: OptimizationInputs): CoastDecision | null {
+    if (!this.homey || !this.settingsLoader) return null;
+    try {
+      const shift = this.settingsLoader.loadPriceShiftSettings();
+      const previous = parseCoastState(this.homey.settings.get(PRICE_COAST_STATE_KEY));
+      if (!shift.coastEnabled && !previous.active && !previous.blockedUntilNotExpensive) return null;
+      const window: PriceWindow = inputs.priceWindow ?? {
+        hours: 0, currentPrice: null, cheapAtOrBelow: null, expensiveAtOrAbove: null, isCheap: false,
+        isExpensive: false, upcomingPeakPrice: null, peakRatio: null, coastWorth: false, preheatWorth: false,
+        reason: 'no price window'
+      };
+      return decideCoast({
+        nowMs: Date.now(),
+        zoneMode: inputs.operationModeZone1,
+        zoneHeating: getZoneOperationalState(inputs.deviceState as Record<string, unknown>, 'Zone1') === 'heating',
+        roomC: Number(inputs.currentTemp),
+        currentTargetC: inputs.safeCurrentTarget,
+        comfortMinC: inputs.constraintsBand.minTemp,
+        comfortMaxC: inputs.constraintsBand.maxTemp,
+        gateOffsetC: this.thermalController.getCurveGateOffset(),
+        gridStepC: this.getZone1Constraints().tempStep,
+        boostActive: this.isFlowBoostActive(),
+        reactMinutes: this.minSetpointChangeMinutes,
+        window
+      }, previous, shift);
+    } catch (error) {
+      this.logger.error('Coast decision failed', error);
+      return null;
+    }
+  }
+
+  /**
+   * Persists the coast state once its write is confirmed: a start only if the target was written,
+   * an end once the target is back (written now, or already there). Otherwise the previous state
+   * stays and the next run decides again. Never throws.
+   */
+  private commitCoast(
+    inputs: OptimizationInputs,
+    zone1Result: Zone1OptimizationResult,
+    applied: AppliedChanges,
+    logger: DecisionLogger
+  ): void {
+    const coast = zone1Result.coast;
+    if (!coast || !this.homey) return;
+    try {
+      const target = coast.targetC;
+      const deviceAt = (c: number | undefined) => c !== undefined && Number.isFinite(Number(inputs.currentTarget)) &&
+        Math.abs(Number(inputs.currentTarget) - c) < 0.01;
+      let confirmed = true;
+      if (coast.action === 'start') {
+        confirmed = applied.zone1Applied && target !== undefined && Math.abs(zone1Result.targetTemp - target) < 0.01;
+      } else if (coast.action === 'end') {
+        confirmed = applied.zone1Applied || deviceAt(target);
+      }
+      logger('price_shift.coast', {
+        action: coast.action,
+        reason: coast.reason,
+        targetC: target ?? null,
+        confirmed,
+        failed: coast.failed === true
+      });
+      if (!confirmed) {
+        this.logger.warn(`Coast ${coast.action} not written (${applied.zone1HoldReason ?? applied.zone1Error ?? 'no write'}); deciding again next run`);
+        return;
+      }
+      const before = JSON.stringify(parseCoastState(this.homey.settings.get(PRICE_COAST_STATE_KEY)));
+      const next: CoastState = coast.state;
+      if (JSON.stringify(next) !== before) this.homey.settings.set(PRICE_COAST_STATE_KEY, next);
+      if (coast.action === 'start' || coast.action === 'end') {
+        this.logger.log(`Coast ${coast.action}: ${coast.reason}`);
+      }
+    } catch (error) {
+      this.logger.error('Coast commit failed', error);
+    }
+  }
+
   /** True while the app holds zone 1 in Flow mode for a boost. */
   private isFlowBoostActive(): boolean {
     if (!this.homey) return false;
@@ -2670,8 +2826,9 @@ export class Optimizer {
     if (!this.homey || !this.settingsLoader) return null;
     try {
       const settings = this.settingsLoader.loadFlowBoostSettings();
+      const shift = this.settingsLoader.loadPriceShiftSettings();
       const previous = parseFlowBoostState(this.homey.settings.get(FLOW_BOOST_STATE_KEY));
-      if (!settings.enabled && !previous.active) {
+      if (!settings.enabled && !shift.preheatEnabled && !previous.active) {
         if (previous.deficitSinceMs !== null) this.homey.settings.unset(FLOW_BOOST_STATE_KEY);
         return null;
       }
@@ -2701,7 +2858,13 @@ export class Optimizer {
         comfortMaxC: inputs.constraintsBand.maxTemp,
         measuredFlowC,
         priceExpensive: level === 'EXPENSIVE' || level === 'VERY_EXPENSIVE',
-        minWriteGapMinutes: this.minSetpointChangeMinutes
+        minWriteGapMinutes: this.minSetpointChangeMinutes,
+        preheat: {
+          enabled: shift.preheatEnabled,
+          window: inputs.priceWindow?.preheatWorth === true,
+          liftC: shift.preheatLiftC,
+          windowReason: inputs.priceWindow?.reason ?? 'no price window'
+        }
       }, previous, settings);
 
       // Cost of the boost so far (active, or ending now) from the power the polls recorded.
@@ -2742,7 +2905,8 @@ export class Optimizer {
         zoneTargetC,
         zoneMode: describeZoneMode(zoneMode),
         measuredFlowC,
-        priceLevel: level
+        priceLevel: level,
+        kind: decision.state.kind ?? previous.kind ?? null
       });
 
       let accepted = true;
@@ -2776,7 +2940,9 @@ export class Optimizer {
         });
       }
       if (decision.action === 'enter' || decision.action === 'exit' || decision.action === 'release') {
-        const title = decision.action === 'enter' ? 'Flow boost started' : decision.action === 'exit' ? 'Flow boost ended' : 'Flow boost released';
+        const kind = decision.action === 'enter' ? decision.state.kind : previous.kind;
+        const name = kind === 'preheat' ? 'Preheat (flow boost)' : 'Flow boost';
+        const title = `${name} ${decision.action === 'enter' ? 'started' : decision.action === 'exit' ? 'ended' : 'released'}`;
         try {
           await this.homey.notifications?.createNotification({ excerpt: `${title}: ${reasonText}${decision.action === 'enter' ? '' : costText}` });
         } catch (error) {
@@ -3101,6 +3267,9 @@ export class Optimizer {
         this.homey.settings.set('optimizer_last_indoor_temp_ts', nowMs);
       } catch { }
     }
+    // A coast write moves the target across the room to switch the unit off or on; the room does
+    // not follow it degree for degree, so it says nothing about the thermal response.
+    if (zone1Result.coast && zone1Result.coast.action !== 'none') return;
 
     if (
       inputs.previousIndoorTemp !== null &&

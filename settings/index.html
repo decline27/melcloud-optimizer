@@ -516,6 +516,47 @@
         </div>
       </div>
       <div class="homey-form-group">
+        <label class="homey-form-checkbox">
+          <input type="checkbox" id="price_shift_coast_enabled" />
+          <span>Pause heating in expensive hours (Curve mode)</span>
+        </label>
+        <p class="homey-form-helper">In the most expensive hours (the same share as the cheap percentile below, ranked over the hours around now) and only while the room is at or above the middle of your Home comfort range, the target is set just below the room so the heat pump stops. One write sets it, one write puts it back when the expensive hours end or the room has dropped by the amount below. Never below your comfort minimum. Checked once an hour; between checks the heat pump's own thermostat at the lowered target is the limit.</p>
+        <div class="homey-form-row">
+          <div class="homey-form-col">
+            <label class="homey-form-label" for="price_shift_coast_step_c">Largest pause step (°C)</label>
+            <input class="homey-form-input" id="price_shift_coast_step_c" type="number" min="1" max="6" step="0.5" value="3" />
+            <p class="homey-form-helper">Pausing and resuming each move the target in one write, by up to this much. This replaces the Temperature Step for those two writes only.</p>
+          </div>
+          <div class="homey-form-col">
+            <label class="homey-form-label" for="price_shift_coast_drop_c">Resume after the room drops (°C)</label>
+            <input class="homey-form-input" id="price_shift_coast_drop_c" type="number" min="0.5" max="2" step="0.5" value="0.5" />
+          </div>
+        </div>
+      </div>
+      <div class="homey-form-group">
+        <label class="homey-form-checkbox">
+          <input type="checkbox" id="price_shift_preheat_enabled" />
+          <span>Heat ahead in cheap hours before a price peak (uses flow boost)</span>
+        </label>
+        <p class="homey-form-helper">In a cheap hour with an expensive hour coming within the horizon, and a price difference large enough to pay for the extra heat, the app runs a flow boost (same water cap and step as above) to lift the room from the middle of your Home comfort range toward the lift below, never above your comfort maximum. It ends when the room gets there or the cheap hours are over. Works with the flow boost switch on or off.</p>
+        <div class="homey-form-row">
+          <div class="homey-form-col">
+            <label class="homey-form-label" for="price_shift_preheat_lift_c">Lift above the middle of the range (°C)</label>
+            <input class="homey-form-input" id="price_shift_preheat_lift_c" type="number" min="0.5" max="2" step="0.5" value="1" />
+          </div>
+          <div class="homey-form-col">
+            <label class="homey-form-label" for="price_shift_preheat_min_ratio">Peak must cost at least (× now)</label>
+            <input class="homey-form-input" id="price_shift_preheat_min_ratio" type="number" min="1" max="2" step="0.05" value="1.25" />
+            <p class="homey-form-helper">Including the grid fee. Heating ahead uses more energy, so a small difference loses money.</p>
+          </div>
+          <div class="homey-form-col">
+            <label class="homey-form-label" for="preheat_horizon_hours">Horizon (hours)</label>
+            <input class="homey-form-input" id="preheat_horizon_hours" type="number" min="4" max="24" step="1" value="12" />
+            <p class="homey-form-helper">Hours either side of now that are ranked, and how far ahead a peak counts.</p>
+          </div>
+        </div>
+      </div>
+      <div class="homey-form-group">
         <label class="homey-form-label" for="preheat_cheap_percentile">Cheap percentile (0–1)</label>
         <input class="homey-form-input" id="preheat_cheap_percentile" type="number" min="0.05" max="0.5" step="0.05" value="0.25" />
         <p class="homey-form-helper">Hours in the cheapest share of the coming day count as cheap (preheating allowed); the same share of the most expensive hours count as expensive (heating pauses while the room is above your comfort minimum). In Curve mode, preheating can only store as much heat as the curve gives at the current outdoor temperature (learned over time).</p>
@@ -958,6 +999,12 @@
         { key: 'flow_boost_step_c', min: 1, max: 5, label: 'flow boost water step' },
         { key: 'flow_boost_max_flow_c', min: 30, max: 55, label: 'flow boost max water temperature' },
         { key: 'flow_boost_raise_hours', min: 1, max: 6, label: 'flow boost raise delay' },
+        // Price shifting; ranges match SettingsLoader.loadPriceShiftSettings.
+        { key: 'price_shift_coast_step_c', min: 1, max: 6, label: 'largest pause step' },
+        { key: 'price_shift_coast_drop_c', min: 0.5, max: 2, label: 'pause resume drop' },
+        { key: 'price_shift_preheat_lift_c', min: 0.5, max: 2, label: 'heat-ahead lift' },
+        { key: 'price_shift_preheat_min_ratio', min: 1, max: 2, label: 'heat-ahead price ratio' },
+        { key: 'preheat_horizon_hours', min: 4, max: 24, label: 'price horizon' },
       ];
       const autoSettings = (function () {
         const FIELDS = [
@@ -2155,6 +2202,9 @@
         Homey.get("deadband_c", function (err, value) { if (hasValidValue(err, value)) deadbandElement.value = value; });
         Homey.get("curve_gate_off_offset_c", function (err, value) { if (hasValidValue(err, value) && curveGateOffsetElement) curveGateOffsetElement.value = value; });
         Homey.get("flow_boost_enabled", function (err, value) { const el = document.getElementById("flow_boost_enabled"); if (!err && el) el.checked = value === true; });
+        ['price_shift_coast_enabled', 'price_shift_preheat_enabled'].forEach(function (key) {
+          Homey.get(key, function (err, value) { const el = document.getElementById(key); if (!err && el) el.checked = value === true; });
+        });
         FLOW_BOOST_FIELDS.forEach(function (f) {
           Homey.get(f.key, function (err, value) { const el = document.getElementById(f.key); if (hasValidValue(err, value) && el) el.value = value; });
         });
@@ -2851,6 +2901,10 @@
           if (flowBoostEnabledElement) {
             Homey.set("flow_boost_enabled", flowBoostEnabledElement.checked, function (err) { if (err) console.error('Error saving flow_boost_enabled:', err); });
           }
+          ['price_shift_coast_enabled', 'price_shift_preheat_enabled'].forEach(function (key) {
+            const el = document.getElementById(key);
+            if (el) Homey.set(key, el.checked, function (err) { if (err) console.error('Error saving ' + key + ':', err); });
+          });
           for (const f of FLOW_BOOST_FIELDS) {
             const el = document.getElementById(f.key);
             if (!el || el.value === '') continue;

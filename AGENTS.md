@@ -31,7 +31,10 @@ This preserves COP (efficiency) and aligns with Mitsubishi's control logic.
 room stays well below the target with the zone already heating, the app may switch zone 1 to Flow
 mode with a capped `SetHeatFlowTemperatureZone1` and must switch back to Curve once the room
 recovers. It never boosts from Room mode, never above the user's cap, and releases without writing
-if the user changes the mode. Do not widen this into general flow control without the owner's yes.
+if the user changes the mode. The same boost may also start as a **preheat** (opt-in
+`price_shift_preheat_enabled`, `src/services/price-shift.ts`): in a cheap hour before a price peak,
+from a room at or below the comfort-band middle, ending when the cheap hours end. Do not widen this
+into general flow control without the owner's yes.
 
 ### 2. Safety Constraints (Never Bypass)
 

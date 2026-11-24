@@ -345,6 +345,16 @@ EffectiveFlags:      SetTemperatureZone1  0x200000080   (= 0x200000000 | 0x80)
   01–04 raise to 23 °C on a 3 °C night added nothing because heating was already on).
   So **coasting works; preheating is "keep the curve running", not "more power"**. The owner keeps
   Curve mode on purpose (cheaper to run than Room mode) — do not propose switching.
+  **2026-11-24: why price shifting still did nothing.** A week of live data: target 21-23 °C,
+  room 18-20.5 °C, compressor 96.6 % of the time, the same ~1 kW at 2.7 and 4.4 SEK/kWh. The
+  optimizer's coast moved the target one `temp_step_max` (1 °C) per hour from 23, so it never
+  crossed the room (05:00 and 06:00 that morning: 23 -> 22, held as inert), and the Tibber price
+  tiers labelled the 4.0-4.5 SEK peak "moderate". Its preheat raises a target that is already above
+  the room, which in Curve mode adds nothing. Fix (`src/services/price-shift.ts`, opt-in): rank the
+  hours in the app; coast with one write of up to `price_shift_coast_step_c` to the curve stop
+  margin below the room, only from a room at or above the band middle, and one write back; preheat
+  as a flow boost of kind `preheat` in cheap hours. Expect no coast until the room is above the band
+  middle, which on cold days needs a preheat or a recovered house first.
   Note: Device/Get lacks `Zone1InHeatMode`, which left the Homey `operational_state.zone1`
   capability stuck on idle. Fixed 2026-10-23: `getZoneOperationalState` (`src/util/zone-mode.ts`)
   takes heat mode from `OperationModeZone1` when the flag is missing, and reads heating only

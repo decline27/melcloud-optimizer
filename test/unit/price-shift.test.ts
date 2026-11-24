@@ -1,0 +1,160 @@
+import {
+  classifyPriceWindow,
+  decideCoast,
+  parseCoastState,
+  CoastInput,
+  CoastState,
+  PriceShiftSettings,
+  PriceWindow,
+  INITIAL_COAST_STATE
+} from '../../src/services/price-shift';
+
+const HOUR = 3600000;
+// Delivered prices (markup included) from 2026-11-23 18:00 to 2026-11-24 22:00 UTC, live.
+const START = Date.UTC(2026, 10, 23, 18, 0, 0);
+const LIVE = [
+  4.26, 4.04, 3.63, 3.41, 2.84, 2.68, // 18-23 UTC
+  2.78, 2.70, 2.67, 2.77, 2.85, 3.64, 4.21, 4.35, 3.97, 3.60, 3.31, 3.26, // 00-11
+  3.38, 3.85, 4.31, 4.96, 5.06, 4.65, 4.27, 3.95, 3.44, 3.20, 3.00 // 12-22
+].map((price, i) => ({ time: new Date(START + i * HOUR).toISOString(), price }));
+const at = (utcHour: number, day = 24) => Date.UTC(2026, 10, day, utcHour, 10, 0);
+const opts = { horizonHours: 12, cheapShare: 0.3, gridFee: 0, preheatMinRatio: 1.25 };
+
+const settings: PriceShiftSettings = {
+  coastEnabled: true,
+  preheatEnabled: true,
+  cheapShare: 0.3,
+  horizonHours: 12,
+  coastStepC: 3,
+  coastDropC: 0.5,
+  preheatLiftC: 1,
+  preheatMinRatio: 1.25
+};
+
+describe('classifyPriceWindow', () => {
+  it('calls the 16 UTC evening peak expensive and the 02 UTC night cheap with a peak ahead', () => {
+    const peak = classifyPriceWindow(LIVE, at(16), opts);
+    expect(peak.isExpensive).toBe(true);
+    expect(peak.coastWorth).toBe(true);
+    expect(peak.isCheap).toBe(false);
+
+    const night = classifyPriceWindow(LIVE, at(2), opts);
+    expect(night.isCheap).toBe(true);
+    expect(night.upcomingPeakPrice).toBeCloseTo(4.35, 2);
+    expect(night.peakRatio!).toBeGreaterThan(1.6);
+    expect(night.preheatWorth).toBe(true);
+  });
+
+  it('includes a fixed adder that is not in the prices, which shrinks the ratio', () => {
+    const night = classifyPriceWindow(LIVE, at(2), { ...opts, gridFee: 10 });
+    expect(night.isCheap).toBe(true);
+    expect(night.peakRatio!).toBeLessThan(1.25);
+    expect(night.preheatWorth).toBe(false);
+  });
+
+  it('is neither cheap nor expensive midday, nor with too few hours, nor on a flat day', () => {
+    const midday = classifyPriceWindow(LIVE, at(10), opts);
+    expect(midday.isCheap || midday.isExpensive).toBe(false);
+    expect(classifyPriceWindow(LIVE.slice(0, 5), at(20, 23), opts).reason).toContain('only');
+    const flat = LIVE.map(p => ({ ...p, price: 3 }));
+    expect(classifyPriceWindow(flat, at(10), opts).reason).toContain('flat');
+  });
+});
+
+function window(over: Partial<PriceWindow> = {}): PriceWindow {
+  return {
+    hours: 25, currentPrice: 5.06, cheapAtOrBelow: 2.85, expensiveAtOrAbove: 4.26,
+    isCheap: false, isExpensive: true, upcomingPeakPrice: null, peakRatio: null,
+    coastWorth: true, preheatWorth: false, reason: 'expensive hour (5.06 >= 4.26)', ...over
+  };
+}
+
+const T0 = at(16);
+function coastInput(over: Partial<CoastInput> = {}): CoastInput {
+  return {
+    nowMs: T0, zoneMode: 2, zoneHeating: true, roomC: 21.5, currentTargetC: 23,
+    comfortMinC: 19, comfortMaxC: 23, gateOffsetC: 1, gridStepC: 1, boostActive: false,
+    reactMinutes: 10, window: window(), ...over
+  };
+}
+const coasting = (over: Partial<CoastState> = {}): CoastState => ({
+  active: true, startedAtMs: T0 - HOUR, startRoomC: 21.5, restoreTargetC: 23, coastTargetC: 20, ...over
+});
+
+describe('decideCoast: starting', () => {
+  it('drops the target below the room by the stop margin, rounded down to the grid', () => {
+    const d = decideCoast(coastInput(), INITIAL_COAST_STATE, settings);
+    expect(d.action).toBe('start');
+    expect(d.targetC).toBe(20); // 21.5 - 1 = 20.5, down to 20 on a 1 °C grid
+    expect(d.state).toMatchObject({ active: true, startRoomC: 21.5, restoreTargetC: 23, coastTargetC: 20 });
+  });
+
+  it('only coasts a room at or above the middle of the comfort range', () => {
+    const d = decideCoast(coastInput({ roomC: 20.5 }), INITIAL_COAST_STATE, settings);
+    expect(d.action).toBe('none');
+    expect(d.reason).toContain('middle of the comfort range');
+    expect(decideCoast(coastInput({ roomC: 21 }), INITIAL_COAST_STATE, settings).action).toBe('start');
+  });
+
+  it('never targets below the comfort minimum', () => {
+    const d = decideCoast(coastInput({ roomC: 21, comfortMinC: 20.5, comfortMaxC: 21.5 }), INITIAL_COAST_STATE, settings);
+    expect(d.action).toBe('none');
+    expect(d.reason).toContain('comfort minimum');
+  });
+
+  it('does nothing when off, outside Curve mode, while boosting, or outside expensive hours', () => {
+    expect(decideCoast(coastInput(), INITIAL_COAST_STATE, { ...settings, coastEnabled: false }).action).toBe('none');
+    expect(decideCoast(coastInput({ zoneMode: 1 }), INITIAL_COAST_STATE, settings).action).toBe('none');
+    expect(decideCoast(coastInput({ boostActive: true }), INITIAL_COAST_STATE, settings).action).toBe('none');
+    expect(decideCoast(coastInput({ window: window({ isExpensive: false, coastWorth: false }) }), INITIAL_COAST_STATE, settings).action).toBe('none');
+    expect(decideCoast(coastInput({ window: window({ coastWorth: false }) }), INITIAL_COAST_STATE, settings).action).toBe('none');
+  });
+});
+
+describe('decideCoast: running', () => {
+  it('holds the coast target while the hour stays expensive and the room has not fallen far', () => {
+    const d = decideCoast(coastInput({ roomC: 21.5, zoneHeating: false }), coasting(), settings);
+    expect(d.action).toBe('hold');
+    expect(d.targetC).toBe(20);
+  });
+
+  it('restores the replaced target when the expensive hours end or the room has fallen the drop', () => {
+    const over = decideCoast(coastInput({ zoneHeating: false, window: window({ isExpensive: false, coastWorth: false }) }), coasting(), settings);
+    expect(over.action).toBe('end');
+    expect(over.targetC).toBe(23);
+    expect(over.state).toEqual({ active: false });
+    const fell = decideCoast(coastInput({ roomC: 21, zoneHeating: false }), coasting(), settings);
+    expect(fell.action).toBe('end');
+    expect(fell.targetC).toBe(23);
+  });
+
+  it('gives up and blocks retries for the rest of the expensive stretch when the unit kept heating', () => {
+    const d = decideCoast(coastInput({ zoneHeating: true }), coasting(), settings);
+    expect(d.action).toBe('end');
+    expect(d.failed).toBe(true);
+    expect(d.state).toEqual({ active: false, blockedUntilNotExpensive: true });
+    expect(decideCoast(coastInput(), d.state, settings).action).toBe('none');
+    const later = decideCoast(coastInput({ window: window({ isExpensive: false, coastWorth: false }) }), d.state, settings);
+    expect(later.state).toEqual({ active: false });
+  });
+
+  it('gives the unit time to react before calling the coast failed', () => {
+    const d = decideCoast(coastInput({ zoneHeating: true }), coasting({ startedAtMs: T0 - 5 * 60000 }), settings);
+    expect(d.action).toBe('hold');
+  });
+
+  it('ends when turned off, when the mode changes, or when a boost starts', () => {
+    expect(decideCoast(coastInput({ zoneHeating: false }), coasting(), { ...settings, coastEnabled: false }).action).toBe('end');
+    expect(decideCoast(coastInput({ zoneMode: 0, zoneHeating: false }), coasting(), settings).action).toBe('end');
+    expect(decideCoast(coastInput({ boostActive: true, zoneHeating: false }), coasting(), settings).action).toBe('end');
+  });
+});
+
+describe('parseCoastState', () => {
+  it('falls back to idle for missing or malformed state and round-trips an active one', () => {
+    expect(parseCoastState(undefined)).toEqual({ active: false });
+    expect(parseCoastState({ active: true, startRoomC: 'x' })).toEqual({ active: false });
+    expect(parseCoastState(JSON.parse(JSON.stringify(coasting())))).toEqual(coasting());
+    expect(parseCoastState({ active: false, blockedUntilNotExpensive: true })).toEqual({ active: false, blockedUntilNotExpensive: true });
+  });
+});

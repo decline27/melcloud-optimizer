@@ -26,7 +26,14 @@
  *
  * Entering and raising wait in expensive hours unless the room is below the comfort minimum:
  * the extra heat costs full delivered price, and a room above the minimum is a preference, not a
- * comfort violation. An active boost is never ended for price.
+ * comfort violation. A comfort boost is never ended for price.
+ *
+ * Preheat (kind 'preheat', opt-in, see price-shift.ts) is the same boost started for price: in a
+ * cheap hour with a peak ahead that pays for the extra heat, from a room at or below the middle of
+ * the comfort band, aiming `liftC` above that middle (never above the band top). It needs no
+ * deficit and no waiting hours, and it does end for price: when the cheap hours are over it exits,
+ * unless the room is still a comfort deficit, in which case it carries on as a comfort boost. A
+ * comfort boost that reaches its target inside a preheat window carries on as a preheat.
  *
  * Pure: no I/O. The optimizer persists the returned state and performs the writes.
  */
@@ -58,6 +65,20 @@ export interface FlowBoostState {
   lastProgressAtMs?: number;
   /** Mean heat pump power in the hours before the boost, W: the baseline for its extra cost. */
   preBoostPowerW?: number;
+  /** Why the boost runs: a comfort deficit (default) or a cheap hour before a price peak. */
+  kind?: FlowBoostKind;
+}
+
+export type FlowBoostKind = 'comfort' | 'preheat';
+
+export interface PreheatInput {
+  enabled: boolean;
+  /** Cheap hour, a peak within the horizon, and a delivered ratio that pays for the extra heat. */
+  window: boolean;
+  /** Preheat aims this far above the middle of the comfort band, °C. */
+  liftC: number;
+  /** Why the window is open or shut, for the log. */
+  windowReason: string;
 }
 
 export interface FlowBoostInput {
@@ -74,6 +95,8 @@ export interface FlowBoostInput {
   measuredFlowC: number | null;
   priceExpensive: boolean;
   minWriteGapMinutes: number;
+  /** Price-driven preheat; absent or null means off. */
+  preheat?: PreheatInput | null;
 }
 
 export type FlowBoostAction = 'none' | 'enter' | 'raise' | 'hold' | 'exit' | 'release';
@@ -104,7 +127,9 @@ export function parseFlowBoostState(raw: unknown): FlowBoostState {
       // roomAtLastWriteC: field name before 2026-11-23, read so a running boost carries over.
       bestRoomC: num(r.bestRoomC) ?? num(r.roomAtLastWriteC),
       lastProgressAtMs: num(r.lastProgressAtMs) ?? num(r.lastWriteAtMs),
-      ...(num(r.preBoostPowerW) !== undefined ? { preBoostPowerW: num(r.preBoostPowerW) } : {})
+      ...(num(r.preBoostPowerW) !== undefined ? { preBoostPowerW: num(r.preBoostPowerW) } : {}),
+      // A preheat must survive a restart as a preheat, or it would never end for price.
+      kind: r.kind === 'preheat' ? 'preheat' as const : 'comfort' as const
     } : {})
   };
 }
@@ -126,6 +151,9 @@ export function decideFlowBoost(
   const belowComfortMin = roomC < input.comfortMinC;
   const fmt = (v: number) => v.toFixed(1);
   const idle: FlowBoostState = { active: false, deficitSinceMs: null };
+  const preheat = input.preheat ?? null;
+  const preheatRefC = preheat ? Math.min(bandMidC + preheat.liftC, input.comfortMaxC) : NaN;
+  const preheatOpen = !!preheat && preheat.enabled && preheat.window && Number.isFinite(preheatRefC);
 
   if (![roomC, referenceC].every(Number.isFinite)) {
     return { action: previous.active ? 'hold' : 'none', reason: 'Room or target temperature unavailable', state: previous };
@@ -139,54 +167,140 @@ export function decideFlowBoost(
         state: idle
       };
     }
+    const kind = previous.kind ?? 'comfort';
+    if (kind === 'preheat') {
+      const comfortWouldRun = settings.enabled && deficitC >= settings.entryDeficitC;
+      if (!preheatOpen) {
+        if (comfortWouldRun) {
+          return {
+            action: 'hold',
+            reason: `Preheat window closed, but room ${fmt(roomC)}°C is still ${fmt(deficitC)}°C below the ${fmt(referenceC)}°C target; carrying on as a comfort boost`,
+            state: { ...previous, kind: 'comfort' }
+          };
+        }
+        const why = !preheat || !preheat.enabled ? 'Preheat turned off' : `Cheap hours over (${preheat.windowReason})`;
+        return { action: 'exit', reason: `${why}; returning to Curve mode`, state: idle };
+      }
+      if (roomC >= preheatRefC - settings.exitMarginC) {
+        return {
+          action: 'exit',
+          reason: `Preheat done: room ${fmt(roomC)}°C is within ${settings.exitMarginC}°C of the ${fmt(preheatRefC)}°C preheat target; returning to Curve mode`,
+          state: idle
+        };
+      }
+      return continueBoost(input, previous, settings, preheatRefC, false);
+    }
     if (!settings.enabled) {
       return { action: 'exit', reason: 'Flow boost turned off; returning to Curve mode', state: idle };
     }
     if (deficitC <= settings.exitMarginC) {
+      if (preheatOpen && roomC < preheatRefC - settings.exitMarginC) {
+        return {
+          action: 'hold',
+          reason: `Room ${fmt(roomC)}°C has recovered; cheap hour before a price peak (${(preheat as PreheatInput).windowReason}), preheating on toward ${fmt(preheatRefC)}°C`,
+          state: { ...previous, kind: 'preheat' }
+        };
+      }
       return {
         action: 'exit',
         reason: `Room ${fmt(roomC)}°C is within ${settings.exitMarginC}°C of the ${fmt(referenceC)}°C target; returning to Curve mode`,
         state: idle
       };
     }
-    const flowTargetC = previous.flowTargetC as number;
-    // A new room high is progress: remember it and give the current water target more time.
-    const progressed = previous.bestRoomC === undefined || roomC > previous.bestRoomC;
-    const tracked: FlowBoostState = progressed
-      ? { ...previous, bestRoomC: roomC, lastProgressAtMs: nowMs }
-      : previous;
-    if (progressed) {
-      return {
-        action: 'hold',
-        reason: `Holding ${flowTargetC}°C water: room rising (${previous.bestRoomC !== undefined ? fmt(previous.bestRoomC) + ' -> ' : ''}${fmt(roomC)}°C)`,
-        state: tracked
-      };
-    }
-    const sinceWriteMin = previous.lastWriteAtMs ? (nowMs - previous.lastWriteAtMs) / 60000 : Infinity;
-    const sinceProgressH = (nowMs - Math.max(previous.lastWriteAtMs ?? 0, previous.lastProgressAtMs ?? 0)) / 3600000;
-    if (sinceWriteMin < input.minWriteGapMinutes || sinceProgressH < settings.raiseHours) {
-      return {
-        action: 'hold',
-        reason: `Holding ${flowTargetC}°C water: no new room high for ${sinceProgressH.toFixed(1)} h (raise after ${settings.raiseHours} h)`,
-        state: tracked
-      };
-    }
-    if (priceExpensive && !belowComfortMin) {
-      return { action: 'hold', reason: `Holding ${flowTargetC}°C water: expensive hour and room above the comfort minimum`, state: tracked };
-    }
-    const next = clampFlow(flowTargetC + settings.stepC, settings.maxFlowC);
-    if (next <= flowTargetC) {
-      return { action: 'hold', reason: `Holding ${flowTargetC}°C water: at the ${settings.maxFlowC}°C cap`, state: tracked };
-    }
-    return {
-      action: 'raise',
-      flowTargetC: next,
-      reason: `Room ${fmt(roomC)}°C no new high for ${sinceProgressH.toFixed(1)} h, ${fmt(deficitC)}°C below target; water ${flowTargetC} -> ${next}°C`,
-      state: { ...previous, flowTargetC: next, lastWriteAtMs: nowMs, bestRoomC: roomC, lastProgressAtMs: nowMs }
-    };
+    return continueBoost(input, previous, settings, referenceC, priceExpensive && !belowComfortMin);
   }
 
   // Not active.
+  const comfort = decideComfortEntry(input, previous, settings, referenceC, deficitC, belowComfortMin);
+  if (comfort.action === 'enter' || !preheatOpen) return comfort;
+
+  // Preheat entry: price-driven, from a room at or below the middle of the band.
+  const skip = (why: string): FlowBoostDecision => ({ ...comfort, reason: `${comfort.reason}; no preheat: ${why}` });
+  if (input.zoneMode !== ZoneOperationMode.Curve) return skip('zone 1 not in Curve mode');
+  if (roomC > bandMidC || roomC >= preheatRefC - settings.exitMarginC) {
+    return skip(`room ${fmt(roomC)}°C already above the ${fmt(bandMidC)}°C middle of the comfort range`);
+  }
+  if (!input.zoneHeating) return skip('zone not heating right now');
+  if (input.measuredFlowC === null || !Number.isFinite(input.measuredFlowC)) return skip('no flow temperature reading');
+  const target = clampFlow(input.measuredFlowC + settings.stepC, settings.maxFlowC);
+  if (target <= input.measuredFlowC) return skip(`curve already at or above the ${settings.maxFlowC}°C cap`);
+  return {
+    action: 'enter',
+    flowTargetC: target,
+    reason: `Preheat: ${(preheat as PreheatInput).windowReason}; room ${fmt(roomC)}°C, aiming for ${fmt(preheatRefC)}°C ` +
+      `with the curve at ${fmt(input.measuredFlowC)}°C water; Flow mode at ${target}°C`,
+    state: {
+      active: true,
+      deficitSinceMs: null,
+      startedAtMs: nowMs,
+      lastWriteAtMs: nowMs,
+      flowTargetC: target,
+      bestRoomC: roomC,
+      lastProgressAtMs: nowMs,
+      kind: 'preheat'
+    }
+  };
+}
+
+/** Hold or raise an active boost toward `referenceC`. */
+function continueBoost(
+  input: FlowBoostInput,
+  previous: FlowBoostState,
+  settings: FlowBoostSettings,
+  referenceC: number,
+  priceBlocked: boolean
+): FlowBoostDecision {
+  const { nowMs, roomC } = input;
+  const fmt = (v: number) => v.toFixed(1);
+  const flowTargetC = previous.flowTargetC as number;
+  // A new room high is progress: remember it and give the current water target more time.
+  const progressed = previous.bestRoomC === undefined || roomC > previous.bestRoomC;
+  const tracked: FlowBoostState = progressed
+    ? { ...previous, bestRoomC: roomC, lastProgressAtMs: nowMs }
+    : previous;
+  if (progressed) {
+    return {
+      action: 'hold',
+      reason: `Holding ${flowTargetC}°C water: room rising (${previous.bestRoomC !== undefined ? fmt(previous.bestRoomC) + ' -> ' : ''}${fmt(roomC)}°C)`,
+      state: tracked
+    };
+  }
+  const sinceWriteMin = previous.lastWriteAtMs ? (nowMs - previous.lastWriteAtMs) / 60000 : Infinity;
+  const sinceProgressH = (nowMs - Math.max(previous.lastWriteAtMs ?? 0, previous.lastProgressAtMs ?? 0)) / 3600000;
+  if (sinceWriteMin < input.minWriteGapMinutes || sinceProgressH < settings.raiseHours) {
+    return {
+      action: 'hold',
+      reason: `Holding ${flowTargetC}°C water: no new room high for ${sinceProgressH.toFixed(1)} h (raise after ${settings.raiseHours} h)`,
+      state: tracked
+    };
+  }
+  if (priceBlocked) {
+    return { action: 'hold', reason: `Holding ${flowTargetC}°C water: expensive hour and room above the comfort minimum`, state: tracked };
+  }
+  const next = clampFlow(flowTargetC + settings.stepC, settings.maxFlowC);
+  if (next <= flowTargetC) {
+    return { action: 'hold', reason: `Holding ${flowTargetC}°C water: at the ${settings.maxFlowC}°C cap`, state: tracked };
+  }
+  return {
+    action: 'raise',
+    flowTargetC: next,
+    reason: `Room ${fmt(roomC)}°C no new high for ${sinceProgressH.toFixed(1)} h, ${fmt(referenceC - roomC)}°C below target; water ${flowTargetC} -> ${next}°C`,
+    state: { ...previous, flowTargetC: next, lastWriteAtMs: nowMs, bestRoomC: roomC, lastProgressAtMs: nowMs }
+  };
+}
+
+/** Whether a comfort boost starts: a lasting deficit below the reference with the zone heating. */
+function decideComfortEntry(
+  input: FlowBoostInput,
+  previous: FlowBoostState,
+  settings: FlowBoostSettings,
+  referenceC: number,
+  deficitC: number,
+  belowComfortMin: boolean
+): FlowBoostDecision {
+  const { nowMs, roomC, priceExpensive } = input;
+  const fmt = (v: number) => v.toFixed(1);
+  const idle: FlowBoostState = { active: false, deficitSinceMs: null };
   if (!settings.enabled) {
     return { action: 'none', reason: 'Flow boost off', state: idle };
   }
@@ -236,7 +350,8 @@ export function decideFlowBoost(
       lastWriteAtMs: nowMs,
       flowTargetC: target,
       bestRoomC: roomC,
-      lastProgressAtMs: nowMs
+      lastProgressAtMs: nowMs,
+      kind: 'comfort'
     }
   };
 }
