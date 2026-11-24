@@ -59,13 +59,42 @@ describe('classifyPriceWindow', () => {
     const flat = LIVE.map(p => ({ ...p, price: 3 }));
     expect(classifyPriceWindow(flat, at(10), opts).reason).toContain('flat');
   });
+
+  it('preheats the midday dip before the evening peak, ranking only the hours left before it', () => {
+    // 10-11 UTC (3.31, 3.26) is "normal" against the whole day, because the night was cheaper,
+    // but it is the cheapest time left before the 5.06 peak at 16 UTC (live 2026-11-24).
+    for (const h of [10, 11]) {
+      const w = classifyPriceWindow(LIVE, at(h), opts);
+      expect(w.isCheap).toBe(false);
+      expect(w.upcomingPeakPrice).toBeCloseTo(5.06, 2);
+      expect(w.preheatWorth).toBe(true);
+      expect(w.reason).toContain('before the peak');
+    }
+    // 09 UTC (3.60): cheaper hours still to come before the peak - wait, but a running preheat may go on.
+    const early = classifyPriceWindow(LIVE, at(9), opts);
+    expect(early.preheatWorth).toBe(false);
+    expect(early.preheatHold).toBe(true);
+    // 14 UTC (4.31): expensive itself; neither start nor keep.
+    const late = classifyPriceWindow(LIVE, at(14), opts);
+    expect(late.preheatWorth).toBe(false);
+    expect(late.preheatHold).toBe(false);
+  });
+
+  it('keeps a night preheat going through an hour that is not among the cheapest, while the ratio pays', () => {
+    // 00 UTC (2.78) sits between cheaper hours before the 07 UTC peak: no start, but no stop either.
+    const mid = classifyPriceWindow(LIVE, at(0), opts);
+    expect(mid.preheatHold).toBe(true);
+    expect(mid.preheatWorth).toBe(false);
+    // Once the ratio (4.35 / 2.78 = 1.56) no longer reaches the threshold, a running preheat ends.
+    expect(classifyPriceWindow(LIVE, at(0), { ...opts, preheatMinRatio: 1.6 }).preheatHold).toBe(false);
+  });
 });
 
 function window(over: Partial<PriceWindow> = {}): PriceWindow {
   return {
     hours: 25, currentPrice: 5.06, cheapAtOrBelow: 2.85, expensiveAtOrAbove: 4.26,
     isCheap: false, isExpensive: true, upcomingPeakPrice: null, peakRatio: null,
-    coastWorth: true, preheatWorth: false, reason: 'expensive hour (5.06 >= 4.26)', ...over
+    coastWorth: true, preheatWorth: false, preheatHold: false, reason: 'expensive hour (5.06 >= 4.26)', ...over
   };
 }
 

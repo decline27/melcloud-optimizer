@@ -31,7 +31,8 @@
  * Preheat (kind 'preheat', opt-in, see price-shift.ts) is the same boost started for price: in a
  * cheap hour with a peak ahead that pays for the extra heat, from a room at or below the middle of
  * the comfort band, aiming `liftC` above that middle (never above the band top). It needs no
- * deficit and no waiting hours, and it does end for price: when the cheap hours are over it exits,
+ * deficit and no waiting hours, and it does end for price: once heating now no longer pays against
+ * the coming peak (`hold` false) it exits,
  * unless the room is still a comfort deficit, in which case it carries on as a comfort boost. A
  * comfort boost that reaches its target inside a preheat window carries on as a preheat.
  *
@@ -75,6 +76,11 @@ export interface PreheatInput {
   enabled: boolean;
   /** Cheap hour, a peak within the horizon, and a delivered ratio that pays for the extra heat. */
   window: boolean;
+  /**
+   * Keeps a running preheat going: the ratio to the coming peak still pays and the hour is not
+   * expensive. Entry needs `window`; without `hold`, `window` alone decides both.
+   */
+  hold?: boolean;
   /** Preheat aims this far above the middle of the comfort band, °C. */
   liftC: number;
   /** Why the window is open or shut, for the log. */
@@ -154,6 +160,7 @@ export function decideFlowBoost(
   const preheat = input.preheat ?? null;
   const preheatRefC = preheat ? Math.min(bandMidC + preheat.liftC, input.comfortMaxC) : NaN;
   const preheatOpen = !!preheat && preheat.enabled && preheat.window && Number.isFinite(preheatRefC);
+  const preheatKeep = preheatOpen || (!!preheat && preheat.enabled && preheat.hold === true && Number.isFinite(preheatRefC));
 
   if (![roomC, referenceC].every(Number.isFinite)) {
     return { action: previous.active ? 'hold' : 'none', reason: 'Room or target temperature unavailable', state: previous };
@@ -170,7 +177,7 @@ export function decideFlowBoost(
     const kind = previous.kind ?? 'comfort';
     if (kind === 'preheat') {
       const comfortWouldRun = settings.enabled && deficitC >= settings.entryDeficitC;
-      if (!preheatOpen) {
+      if (!preheatKeep) {
         if (comfortWouldRun) {
           return {
             action: 'hold',
@@ -178,7 +185,7 @@ export function decideFlowBoost(
             state: { ...previous, kind: 'comfort' }
           };
         }
-        const why = !preheat || !preheat.enabled ? 'Preheat turned off' : `Cheap hours over (${preheat.windowReason})`;
+        const why = !preheat || !preheat.enabled ? 'Preheat turned off' : `Heating ahead no longer pays (${preheat.windowReason})`;
         return { action: 'exit', reason: `${why}; returning to Curve mode`, state: idle };
       }
       if (roomC >= preheatRefC - settings.exitMarginC) {

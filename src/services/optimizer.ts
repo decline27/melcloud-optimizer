@@ -2717,7 +2717,8 @@ export class Optimizer {
           expensiveAtOrAbove: window.expensiveAtOrAbove,
           peakRatio: window.peakRatio,
           coastWorth: window.coastWorth,
-          preheatWorth: window.preheatWorth
+          preheatWorth: window.preheatWorth,
+          preheatHold: window.preheatHold
         });
       }
       return window;
@@ -2737,7 +2738,7 @@ export class Optimizer {
       const window: PriceWindow = inputs.priceWindow ?? {
         hours: 0, currentPrice: null, cheapAtOrBelow: null, expensiveAtOrAbove: null, isCheap: false,
         isExpensive: false, upcomingPeakPrice: null, peakRatio: null, coastWorth: false, preheatWorth: false,
-        reason: 'no price window'
+        preheatHold: false, reason: 'no price window'
       };
       return decideCoast({
         nowMs: Date.now(),
@@ -2918,6 +2919,7 @@ export class Optimizer {
         preheat: {
           enabled: shift.preheatEnabled,
           window: inputs.priceWindow?.preheatWorth === true,
+          hold: inputs.priceWindow?.preheatHold === true,
           liftC: shift.preheatLiftC,
           windowReason: inputs.priceWindow?.reason ?? 'no price window'
         }

@@ -33,7 +33,7 @@ mode with a capped `SetHeatFlowTemperatureZone1` and must switch back to Curve o
 recovers. It never boosts from Room mode, never above the user's cap, and releases without writing
 if the user changes the mode. The same boost may also start as a **preheat** (opt-in
 `price_shift_preheat_enabled`, `src/services/price-shift.ts`): in a cheap hour before a price peak,
-from a room at or below the comfort-band middle, ending when the cheap hours end. Do not widen this
+from a room at or below the comfort-band middle, ending once heating ahead no longer pays against the peak. Do not widen this
 into general flow control without the owner's yes.
 
 ### 2. Safety Constraints (Never Bypass)

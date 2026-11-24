@@ -18,9 +18,14 @@
  *    when the expensive hours end or the room has fallen `coastDropC`. Never below the comfort
  *    minimum. The check runs hourly, so between checks the unit's own thermostat at the coast
  *    setpoint is the backstop.
- *  - Preheat window: a cheap hour, an expensive hour within `horizonHours`, and the delivered
- *    ratio between them at least `preheatMinRatio` (the extra heat is bought at full price, and
- *    hotter water costs COP). The flow boost uses it.
+ *  - Preheat window: an expensive hour within `horizonHours` (the peak), this hour among the
+ *    cheapest `cheapShare` of the hours left before that peak, and the delivered ratio between
+ *    them at least `preheatMinRatio` (the extra heat is bought at full price, and hotter water
+ *    costs COP). Only hours still to come are compared: ranking against hours already past called
+ *    a 3.3 SEK midday dip before a 5.06 SEK peak "normal" because the night before was cheaper
+ *    (live 2026-11-24). A running preheat carries on while the ratio still pays and the hour is
+ *    not expensive (`preheatHold`), so it does not switch Flow mode off and on between hours.
+ *    The flow boost uses both.
  *
  * Pure: no I/O. The optimizer persists the state and performs the writes.
  */
@@ -65,8 +70,10 @@ export interface PriceWindow {
   peakRatio: number | null;
   /** Expensive now and the spread is large enough to be worth retiming. */
   coastWorth: boolean;
-  /** Cheap now, a peak ahead, and the ratio pays for the extra heat. */
+  /** Start a preheat: a peak ahead, now among the cheapest hours left before it, and the ratio pays. */
   preheatWorth: boolean;
+  /** Keep a running preheat: a peak ahead, the ratio still pays, and this hour is not expensive. */
+  preheatHold: boolean;
   reason: string;
 }
 
@@ -108,6 +115,7 @@ export function classifyPriceWindow(
     peakRatio: null,
     coastWorth: false,
     preheatWorth: false,
+    preheatHold: false,
     reason
   });
   // Half the window, at least, so a ranking is not made from a handful of hours.
@@ -126,9 +134,12 @@ export function classifyPriceWindow(
   const fee = Number.isFinite(options.gridFee) ? Math.max(0, options.gridFee) : 0;
 
   let upcomingPeakPrice: number | null = null;
+  let peakHour: number | null = null;
   for (const [h, price] of byHour) {
-    if (h > nowHour && price >= expensiveAtOrAbove && (upcomingPeakPrice === null || price > upcomingPeakPrice)) {
+    if (h > nowHour && price >= expensiveAtOrAbove &&
+      (upcomingPeakPrice === null || price > upcomingPeakPrice || (price === upcomingPeakPrice && h < (peakHour as number)))) {
       upcomingPeakPrice = price;
+      peakHour = h;
     }
   }
   const peakRatio = upcomingPeakPrice !== null && currentPrice + fee > 0
@@ -136,17 +147,30 @@ export function classifyPriceWindow(
     : null;
   const spread = analysePriceSpread([...byHour.values()].map(price => ({ price })), { fixedAdderPerKwh: fee });
   const coastWorth = isExpensive && spread.worthRetiming;
-  const preheatWorth = isCheap && peakRatio !== null && peakRatio >= options.preheatMinRatio;
+
+  // Preheat: compare only with the hours still left before the peak (now included).
+  let cheapBeforePeak = false;
+  if (peakHour !== null) {
+    const before = [...byHour.entries()].filter(([h]) => h >= nowHour && h < (peakHour as number)).map(([, p]) => p).sort((a, b) => a - b);
+    cheapBeforePeak = before.length > 0 && currentPrice <= before[Math.floor((before.length - 1) * options.cheapShare)];
+  }
+  const ratioPays = peakRatio !== null && peakRatio >= options.preheatMinRatio;
+  const preheatWorth = cheapBeforePeak && ratioPays && !isExpensive;
+  const preheatHold = ratioPays && !isExpensive;
 
   const fmt = (v: number) => v.toFixed(2);
+  const peakAt = peakHour !== null ? ` at ${new Date(peakHour).toISOString().slice(11, 16)} UTC` : '';
   const reason = isExpensive
     ? `expensive hour (${fmt(currentPrice)} >= ${fmt(expensiveAtOrAbove)})`
+    : preheatWorth
+      ? `cheap hour before the peak (${fmt(currentPrice)}, peak ${fmt(upcomingPeakPrice as number)}${peakAt}, delivered ratio ${(peakRatio as number).toFixed(2)})`
     : isCheap
       ? upcomingPeakPrice === null
         ? `cheap hour (${fmt(currentPrice)}), no peak in the next ${options.horizonHours} h`
         : `cheap hour (${fmt(currentPrice)}), peak ${fmt(upcomingPeakPrice)} ahead, delivered ratio ${(peakRatio as number).toFixed(2)}` +
           (preheatWorth ? '' : ` < ${options.preheatMinRatio}`)
-      : `normal hour (${fmt(currentPrice)}, cheap <= ${fmt(cheapAtOrBelow)}, expensive >= ${fmt(expensiveAtOrAbove)})`;
+      : `normal hour (${fmt(currentPrice)}, cheap <= ${fmt(cheapAtOrBelow)}, expensive >= ${fmt(expensiveAtOrAbove)})` +
+        (preheatHold && peakRatio !== null ? `; a running preheat still pays (ratio ${peakRatio.toFixed(2)} to the ${fmt(upcomingPeakPrice as number)} peak)` : '');
 
   return {
     hours: byHour.size,
@@ -159,6 +183,7 @@ export function classifyPriceWindow(
     peakRatio,
     coastWorth,
     preheatWorth,
+    preheatHold,
     reason
   };
 }

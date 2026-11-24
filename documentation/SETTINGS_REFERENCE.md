@@ -149,10 +149,13 @@ abandoned and not retried until the expensive stretch ends. Checked hourly: betw
 unit's own thermostat at the coast target is the limit.
 
 Preheat: a flow boost of kind `preheat` (same cap and step as the flow boost), entered at once
-from a room at or below the band middle in a cheap hour with a peak ahead whose delivered ratio
-clears `price_shift_preheat_min_ratio`. It ends when the room is within
-`flow_boost_exit_margin_c` of its target or the cheap hours end (it carries on as a comfort boost
-if the room is still a comfort deficit).
+from a room at or below the band middle when a peak lies ahead whose delivered ratio to now
+clears `price_shift_preheat_min_ratio`, and this hour is among the cheapest
+`preheat_cheap_percentile` of the hours left before that peak (only hours still to come are
+ranked, so a midday dip before an evening peak counts even after a cheaper night). It keeps going
+while the ratio still clears and the hour is not expensive, and ends when the room is within
+`flow_boost_exit_margin_c` of its target or heating ahead no longer pays (it carries on as a
+comfort boost if the room is still a comfort deficit).
 
 The app keeps its own heating journal (`src/util/heating-journal.ts`, not user-facing), so price
 shifting can be judged later without anything running outside the app:

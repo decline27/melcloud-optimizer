@@ -253,10 +253,21 @@ describe('decideFlowBoost: preheat', () => {
     const running = active({ kind: 'preheat', flowTargetC: 42 });
     const over = decideFlowBoost(pre({ zoneMode: 1, preheat: shut }), running, settings);
     expect(over.action).toBe('exit');
-    expect(over.reason).toContain('Cheap hours over');
+    expect(over.reason).toContain('no longer pays');
     const done = decideFlowBoost(pre({ zoneMode: 1, roomC: 21.5 }), running, settings);
     expect(done.action).toBe('exit');
     expect(done.reason).toContain('Preheat done');
+  });
+
+  it('keeps a running preheat going while heating now still pays (hold), but never starts on hold alone', () => {
+    const running = active({ kind: 'preheat', flowTargetC: 42 });
+    const hold = { ...shut, hold: true };
+    const kept = decideFlowBoost(pre({ zoneMode: 1, preheat: hold }), running, settings);
+    expect(kept.action).not.toBe('exit');
+    expect(kept.state.active).toBe(true);
+    expect(decideFlowBoost(pre({ preheat: hold }), INITIAL_FLOW_BOOST_STATE, settings).action).toBe('none');
+    // Turned off still ends it, hold or not.
+    expect(decideFlowBoost(pre({ zoneMode: 1, preheat: { ...hold, enabled: false } }), running, settings).action).toBe('exit');
   });
 
   it('keeps going as a comfort boost when the window shuts with the room still well below target', () => {
