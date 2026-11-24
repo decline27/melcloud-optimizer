@@ -92,6 +92,27 @@ describe('Optimizer: coasting in Curve mode', () => {
     expect(store.price_coast_state).toEqual({ active: false });
   });
 
+  test('books no modelled zone saving for a coast write, and ends a coast whose restore clamps to the current target', async () => {
+    const peak = Math.floor(NOW0 / HOUR) * HOUR;
+    mockTibber.getPrices.mockResolvedValue(prices(peak));
+    mockMel.getDeviceState.mockResolvedValue(device(21.5, 23));
+    const optimizer = makeOptimizer();
+    const calc = jest.spyOn((optimizer as any).savingsService, 'calculateRealHourlySavings');
+
+    await optimizer.runOptimization();
+    expect(mockMel.setDeviceTemperature).toHaveBeenCalledWith('device-1', 1, 20);
+    expect(calc.mock.calls.filter(c => c[4] === 'zone1')).toHaveLength(0);
+
+    // The user narrows the band to 19-20 mid-coast: the restore target 23 clamps to 20, where the
+    // target already is, so there is nothing to write and the coast must still end.
+    now = NOW0 + HOUR;
+    store.comfort_upper_occupied = 20;
+    optimizer.setTemperatureConstraints(19, 20, 1);
+    mockMel.getDeviceState.mockResolvedValue(device(21.2, 20, true));
+    await optimizer.runOptimization();
+    expect(store.price_coast_state).toEqual({ active: false });
+  });
+
   test('does not coast a room below the middle of the comfort range', async () => {
     const peak = Math.floor(NOW0 / HOUR) * HOUR;
     mockTibber.getPrices.mockResolvedValue(prices(peak));

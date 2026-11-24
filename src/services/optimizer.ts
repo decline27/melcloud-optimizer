@@ -2777,7 +2777,9 @@ export class Optimizer {
       if (coast.action === 'start') {
         confirmed = applied.zone1Applied && target !== undefined && Math.abs(zone1Result.targetTemp - target) < 0.01;
       } else if (coast.action === 'end') {
-        confirmed = applied.zone1Applied || deviceAt(target);
+        // Also done when the constraints leave nothing to write (the band changed mid-coast and
+        // the restore target clamps to where the target already is). A lockout still retries.
+        confirmed = applied.zone1Applied || deviceAt(target) || (!zone1Result.changed && !zone1Result.lockoutActive);
       }
       logger('price_shift.coast', {
         action: coast.action,
@@ -3063,7 +3065,11 @@ export class Optimizer {
     }
 
     if (applied.zone1Applied) {
-      savings.zone1 = await this.savingsService.calculateRealHourlySavings(
+      // A coast write moves the target across the room to switch the unit off or back on; a
+      // per-degree model would book 3 °C of saving at the peak price and 3 °C of cost later. The
+      // run-price ledger measures what coasting actually saved, so book no modelled zone saving.
+      const coastWrite = !!zone1Result.coast && zone1Result.coast.action !== 'none';
+      savings.zone1 = coastWrite ? 0 : await this.savingsService.calculateRealHourlySavings(
         zone1Result.safeCurrentTarget,
         zone1Result.targetTemp,
         inputs.priceStats.currentPrice,
