@@ -103,7 +103,14 @@ export interface LedgerHour {
   /** The same, on the polls with the compressor running: the water temperature that sets COP. */
   runFlowSum?: number;
   runFlowSamples?: number;
+  /**
+   * What the app was doing in this hour, as of the hourly run: normal, coasting, preheating or a
+   * comfort boost. Absent means unknown (an hour before the journal existed, or a missed run).
+   */
+  mode?: HourMode;
 }
+
+export type HourMode = 'none' | 'coast' | 'preheat' | 'boost';
 
 export interface RunPriceLedger {
   /** Keyed by the UTC start of the hour, in milliseconds, as a string. */
@@ -264,7 +271,8 @@ export function recordHourPrice(
   nowMs: number,
   price: number,
   baselineC?: number | null,
-  comfortMinC?: number | null
+  comfortMinC?: number | null,
+  mode?: HourMode | null
 ): void {
   if (!Number.isFinite(price)) return;
   const ledger = readLedger(settings);
@@ -273,6 +281,7 @@ export function recordHourPrice(
   const next: LedgerHour = { ...hour, price };
   if (Number.isFinite(baselineC)) next.baselineC = baselineC as number;
   if (Number.isFinite(comfortMinC)) next.comfortMinC = comfortMinC as number;
+  if (mode) next.mode = mode;
   ledger.hours[key] = next;
   writeLedger(settings, ledger, nowMs);
 }

@@ -154,6 +154,21 @@ clears `price_shift_preheat_min_ratio`. It ends when the room is within
 `flow_boost_exit_margin_c` of its target or the cheap hours end (it carries on as a comfort boost
 if the room is still a comfort deficit).
 
+The app keeps its own heating journal (`src/util/heating-journal.ts`, not user-facing), so price
+shifting can be judged later without anything running outside the app:
+
+- `heating_journal_days`: one record per finished local day (newest 90), written once by the
+  first hourly run of the next day from the run-price ledger: energy and cost, paid vs average
+  price, energy/cost/hours split by app mode (`none`, `coast`, `preheat`, `boost`, `unknown`),
+  room mean/min, outdoor mean, hours below the comfort minimum, and the measured-savings figures.
+- `heating_journal_events`: coast and boost starts/ends (60 days, at most 300) with room, price,
+  duration and the energy measured over the window. A coast window that drew full power did not
+  stop the unit.
+- Each ledger hour carries `mode`, set by the hourly run.
+
+Timeline notices only for problems: a coast abandoned because the unit kept heating, and a boost
+write MELCloud did not confirm (once per failure streak, `flow_boost_write_failing`).
+
 The shadow curve (`shadow_curve`, not user-facing) learns an app-side heating curve from the polls
 and only logs what it would set; it has no settings and never writes to the unit. It uses
 `flow_boost_max_flow_c` as its cap.

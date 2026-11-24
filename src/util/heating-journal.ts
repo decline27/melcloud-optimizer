@@ -1,0 +1,216 @@
+/**
+ * The app's own record of how price shifting performs, kept in settings so nothing outside the
+ * app (no Claude session, no external script) is needed to judge it later.
+ *
+ *  - `heating_journal_days`: one record per finished local day, built from the run-price ledger
+ *    (which itself keeps only 48 h). What the pump paid per kWh against the day's average, energy
+ *    and cost split by what the app was doing each hour (normal, coast, preheat, comfort boost),
+ *    room and outdoor temperatures, and hours below the comfort minimum. Written once per date,
+ *    never overwritten.
+ *  - `heating_journal_events`: each coast and boost start/end with the room, price and the energy
+ *    measured over its window. A coast whose window still drew full power did not stop the unit.
+ *
+ * Both lists are capped by count and age (HEATING_JOURNAL_CONSTANTS).
+ */
+
+import { HEATING_JOURNAL_CONSTANTS } from '../constants';
+import { HourMode, LedgerHour, RunPriceLedger, RunPriceSavings } from './run-price-ledger';
+
+const HOUR_MS = 3600000;
+const DAY_MS = 24 * HOUR_MS;
+
+interface SettingsLike {
+  get(key: string): any;
+  set(key: string, value: any): void;
+}
+
+export const HEATING_JOURNAL_DAYS_KEY = 'heating_journal_days';
+export const HEATING_JOURNAL_EVENTS_KEY = 'heating_journal_events';
+
+export interface ModeTotals {
+  hours: number;
+  energyKWh: number;
+  cost: number;
+}
+
+export interface DailyRecord {
+  /** Local date, YYYY-MM-DD. */
+  date: string;
+  /** Hours in the ledger for this day (24 for a full day). */
+  hours: number;
+  /** Hours whose app mode was recorded; fewer than `hours` on the day of an update. */
+  hoursWithMode: number;
+  /** Heat pump energy from the polled power, kWh, and its cost at the recorded prices. */
+  energyKWh: number;
+  cost: number;
+  /** cost / priced energy: what the pump actually paid per kWh. Null without priced energy. */
+  paidPrice: number | null;
+  /** Plain mean of the day's hourly prices: what an evenly-running pump would pay. */
+  averagePrice: number | null;
+  /** By app mode; hours without a recorded mode are under 'unknown'. */
+  byMode: Record<HourMode | 'unknown', ModeTotals>;
+  roomMeanC: number | null;
+  roomMinC: number | null;
+  outdoorMeanC: number | null;
+  /** Hours whose mean room temperature was below that hour's comfort minimum. */
+  hoursBelowComfortMin: number;
+  /** The measured-savings comparison against a normal pump, when it could be computed. */
+  savings: {
+    paidPrice: number;
+    normalPumpHeatingPrice: number;
+    energyRatio: number;
+    timingSavings: number;
+    energySavings: number;
+    savings: number;
+  } | null;
+}
+
+const MODES: Array<HourMode | 'unknown'> = ['none', 'coast', 'preheat', 'boost', 'unknown'];
+
+const round = (v: number, digits = 2) => Math.round(v * 10 ** digits) / 10 ** digits;
+
+/** Builds the record for the local day starting at `dayStartMs`. Null when the ledger has no hour of it. */
+export function buildDailyRecord(
+  ledger: RunPriceLedger,
+  dayStartMs: number,
+  date: string,
+  savings: RunPriceSavings | null
+): DailyRecord | null {
+  const hours: LedgerHour[] = [];
+  for (let start = dayStartMs; start < dayStartMs + DAY_MS; start += HOUR_MS) {
+    const hour = ledger.hours[String(start)];
+    if (hour) hours.push(hour);
+  }
+  if (hours.length === 0) return null;
+
+  const byMode = Object.fromEntries(MODES.map(m => [m, { hours: 0, energyKWh: 0, cost: 0 }])) as DailyRecord['byMode'];
+  let energyKWh = 0;
+  let cost = 0;
+  let pricedKWh = 0;
+  let priceSum = 0;
+  let priceCount = 0;
+  let roomSum = 0;
+  let roomCount = 0;
+  let roomMin: number | null = null;
+  let outdoorSum = 0;
+  let outdoorCount = 0;
+  let belowMin = 0;
+  let withMode = 0;
+
+  for (const h of hours) {
+    const mode: HourMode | 'unknown' = h.mode ?? 'unknown';
+    if (h.mode) withMode += 1;
+    const kWh = h.powerSamples ? (h.powerWSum as number) / h.powerSamples / 1000 : 0;
+    const priced = Number.isFinite(h.price);
+    const hourCost = priced ? kWh * (h.price as number) : 0;
+    energyKWh += kWh;
+    cost += hourCost;
+    if (priced) {
+      pricedKWh += kWh;
+      priceSum += h.price as number;
+      priceCount += 1;
+    }
+    byMode[mode].hours += 1;
+    byMode[mode].energyKWh += kWh;
+    byMode[mode].cost += hourCost;
+    if (h.tempSamples) {
+      const room = (h.indoorSum as number) / h.tempSamples;
+      const outdoor = (h.outdoorSum as number) / h.tempSamples;
+      roomSum += room;
+      roomCount += 1;
+      roomMin = roomMin === null ? room : Math.min(roomMin, room);
+      outdoorSum += outdoor;
+      outdoorCount += 1;
+      if (Number.isFinite(h.comfortMinC) && room < (h.comfortMinC as number) - 1e-9) belowMin += 1;
+    }
+  }
+  for (const m of MODES) {
+    byMode[m] = { hours: byMode[m].hours, energyKWh: round(byMode[m].energyKWh), cost: round(byMode[m].cost) };
+  }
+
+  return {
+    date,
+    hours: hours.length,
+    hoursWithMode: withMode,
+    energyKWh: round(energyKWh),
+    cost: round(cost),
+    paidPrice: pricedKWh > 0 ? round(cost / pricedKWh, 4) : null,
+    averagePrice: priceCount > 0 ? round(priceSum / priceCount, 4) : null,
+    byMode,
+    roomMeanC: roomCount > 0 ? round(roomSum / roomCount) : null,
+    roomMinC: roomMin === null ? null : round(roomMin),
+    outdoorMeanC: outdoorCount > 0 ? round(outdoorSum / outdoorCount) : null,
+    hoursBelowComfortMin: belowMin,
+    savings: savings
+      ? {
+        paidPrice: round(savings.paidPrice, 4),
+        normalPumpHeatingPrice: round(savings.normalPumpHeatingPrice, 4),
+        energyRatio: round(savings.energyRatio, 3),
+        timingSavings: round(savings.timingSavings),
+        energySavings: round(savings.energySavings),
+        savings: round(savings.savings)
+      }
+      : null
+  };
+}
+
+export function readDailyRecords(settings: SettingsLike): DailyRecord[] {
+  const raw = settings.get(HEATING_JOURNAL_DAYS_KEY);
+  return Array.isArray(raw) ? raw.filter(r => r && typeof r.date === 'string') : [];
+}
+
+/**
+ * Adds a day's record unless that date is already there (a written day is never overwritten).
+ * Keeps the newest DAILY_HISTORY_DAYS. Returns true when it wrote.
+ */
+export function appendDailyRecord(settings: SettingsLike, record: DailyRecord): boolean {
+  const days = readDailyRecords(settings);
+  if (days.some(d => d.date === record.date)) return false;
+  const next = [...days, record]
+    .sort((a, b) => a.date.localeCompare(b.date))
+    .slice(-HEATING_JOURNAL_CONSTANTS.DAILY_HISTORY_DAYS);
+  settings.set(HEATING_JOURNAL_DAYS_KEY, next);
+  return true;
+}
+
+export type JournalEventType =
+  | 'coast_start'
+  | 'coast_end'
+  | 'coast_failed'
+  | 'boost_start'
+  | 'boost_end'
+  | 'boost_released'
+  | 'boost_write_failed';
+
+export interface JournalEvent {
+  atMs: number;
+  type: JournalEventType;
+  /** 'comfort' or 'preheat' for boost events. */
+  kind?: string;
+  roomC?: number | null;
+  price?: number | null;
+  /** Zone target (coast) or water target (boost), °C. */
+  targetC?: number | null;
+  /** For an end: when the coast or boost started, the room then, and what the window used. */
+  startedAtMs?: number;
+  startRoomC?: number;
+  hours?: number;
+  energyKWh?: number;
+  cost?: number;
+  reason: string;
+}
+
+export function readJournalEvents(settings: SettingsLike): JournalEvent[] {
+  const raw = settings.get(HEATING_JOURNAL_EVENTS_KEY);
+  return Array.isArray(raw) ? raw.filter(e => e && typeof e.atMs === 'number' && typeof e.type === 'string') : [];
+}
+
+/** Appends an event, dropping events older than EVENT_HISTORY_DAYS and beyond MAX_EVENTS. */
+export function appendJournalEvent(settings: SettingsLike, event: JournalEvent): void {
+  const c = HEATING_JOURNAL_CONSTANTS;
+  const cutoff = event.atMs - c.EVENT_HISTORY_DAYS * DAY_MS;
+  const next = [...readJournalEvents(settings), event]
+    .filter(e => e.atMs >= cutoff)
+    .slice(-c.MAX_EVENTS);
+  settings.set(HEATING_JOURNAL_EVENTS_KEY, next);
+}

@@ -188,6 +188,18 @@ export const SHADOW_CURVE_CONSTANTS = {
 };
 
 /**
+ * The app's own heating journal (src/util/heating-journal.ts): bounds on what it keeps.
+ */
+export const HEATING_JOURNAL_CONSTANTS = {
+    /** Daily records kept. */
+    DAILY_HISTORY_DAYS: 90,
+    /** Events older than this are dropped. */
+    EVENT_HISTORY_DAYS: 60,
+    /** At most this many events kept (a few a day). */
+    MAX_EVENTS: 300,
+};
+
+/**
  * Price shifting in Curve mode (src/services/price-shift.ts): coast in expensive hours, preheat
  * (as a flow boost) in cheap hours before a peak. Defaults only; every value is a user setting.
  */

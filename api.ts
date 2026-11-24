@@ -83,6 +83,7 @@ import {
   recordHourPrice,
   type RunPriceSavings
 } from './src/util/run-price-ledger';
+import { appendDailyRecord, buildDailyRecord } from './src/util/heating-journal';
 
 
 
@@ -906,7 +907,9 @@ const apiHandlers: ApiHandlers = {
             : null;
           if (Number.isFinite(currentPrice)) {
             const comfortMinC = band && Number.isFinite(band.minTemp) ? band.minTemp : null;
-            recordHourPrice(homey.settings, nowMs, currentPrice, baselineC, comfortMinC);
+            // What the app did with zone 1 this hour (normal, coast, preheat, boost), for the journal.
+            const hourMode = typeof activeOptimizer.getHourMode === 'function' ? activeOptimizer.getHourMode() : null;
+            recordHourPrice(homey.settings, nowMs, currentPrice, baselineC, comfortMinC, hourMode);
           }
           const dayStartMs = localDayStartMs(nowMs, getLocalOffsetHours(homey), false);
           const ledger = readRunPriceLedger(homey.settings);
@@ -919,6 +922,20 @@ const apiHandlers: ApiHandlers = {
           const gridFee = gridFeeOnTopOfPrices(homey.settings);
           measuredSavings = computeRunPriceSavings(ledger, dayStartMs, nowMs + 1, dailyEnergy, dailyHeating, gridFee);
           measuredYesterday = computeRunPriceSavings(ledger, dayStartMs - 24 * 3600000, dayStartMs, dailyEnergy, dailyHeating, gridFee);
+          // The app's own record of yesterday, once (the ledger keeps only 48 h).
+          try {
+            const yesterdayStartMs = dayStartMs - 24 * 3600000;
+            const date = localDateString(yesterdayStartMs + 12 * 3600000, getLocalOffsetHours(homey), false);
+            const record = buildDailyRecord(ledger, yesterdayStartMs, date, measuredYesterday);
+            if (record && appendDailyRecord(homey.settings, record)) {
+              homey.app.log('Heating journal: recorded ' + date, {
+                energyKWh: record.energyKWh, cost: record.cost, paidPrice: record.paidPrice,
+                averagePrice: record.averagePrice, hoursWithMode: record.hoursWithMode
+              });
+            }
+          } catch (journalErr: any) {
+            homey.app.error('Heating journal failed:', journalErr?.message || String(journalErr));
+          }
           if (measuredSavings) {
             homey.app.log('Measured savings vs a normal heat pump at the comfort-band midpoint', {
               hoursUsed: measuredSavings.hoursUsed,

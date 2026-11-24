@@ -47,7 +47,8 @@ describe('Optimizer: coasting in Curve mode', () => {
   const device = (roomC: number, targetC: number, idle = false) => ({
     RoomTemperature: roomC, RoomTemperatureZone1: roomC,
     SetTemperature: targetC, SetTemperatureZone1: targetC,
-    OutdoorTemperature: 0, OperationModeZone1: 2, IdleZone1: idle
+    OutdoorTemperature: 0, OperationModeZone1: 2, IdleZone1: idle,
+    OperationMode: idle ? 0 : 2 // unit space heating while the zone is not idle
   });
 
   let now = NOW0;
@@ -90,6 +91,36 @@ describe('Optimizer: coasting in Curve mode', () => {
     await optimizer.runOptimization();
     expect(mockMel.setDeviceTemperature).toHaveBeenCalledWith('device-1', 1, 23);
     expect(store.price_coast_state).toEqual({ active: false });
+
+    // The app keeps its own record of both, with the room and the window's duration.
+    const events = store.heating_journal_events as any[];
+    expect(events.map(e => e.type)).toEqual(['coast_start', 'coast_end']);
+    expect(events[1]).toMatchObject({ startRoomC: 21.5, roomC: 21.2, hours: 1 });
+    expect(optimizer.getHourMode()).toBe('none');
+  });
+
+  test('a coast that did not stop the unit is recorded and posted once as a timeline notice', async () => {
+    const peak = Math.floor(NOW0 / HOUR) * HOUR;
+    const twoHourPeak = () => {
+      const p = prices(peak);
+      p.prices = p.prices.map(x => (Date.parse(x.time) === peak + HOUR ? { ...x, price: 5.0 } : x));
+      return p;
+    };
+    mockTibber.getPrices.mockResolvedValue(twoHourPeak());
+    mockMel.getDeviceState.mockResolvedValue(device(21.5, 23));
+    const optimizer = makeOptimizer();
+    await optimizer.runOptimization();
+    expect(optimizer.getHourMode()).toBe('coast');
+
+    // Still expensive an hour later, and the zone is still heating with the room above the target.
+    now = NOW0 + HOUR;
+    mockTibber.getPrices.mockResolvedValue(twoHourPeak());
+    mockMel.getDeviceState.mockResolvedValue(device(21.5, 20, false));
+    await optimizer.runOptimization();
+    expect((store.heating_journal_events as any[]).map(e => e.type)).toEqual(['coast_start', 'coast_failed']);
+    const notices = homey.notifications.createNotification.mock.calls.map((c: any[]) => c[0].excerpt);
+    expect(notices.filter((t: string) => t.startsWith('Pause heating'))).toHaveLength(1);
+    expect(store.price_coast_state).toEqual({ active: false, blockedUntilNotExpensive: true });
   });
 
   test('books no modelled zone saving for a coast write, and ends a coast whose restore clamps to the current target', async () => {

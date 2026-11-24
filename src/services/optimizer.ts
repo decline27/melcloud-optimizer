@@ -48,7 +48,8 @@ import { COMFORT_CONSTANTS } from '../constants';
 import { resolvePriceThresholds } from './price-classifier';
 import { isRoomTargetMode, describeZoneMode, isThermostatChangeInert, getZoneOperationalState, ZoneOperationMode } from '../util/zone-mode';
 import { decideFlowBoost, parseFlowBoostState, flowBoostCost, FlowBoostDecision, FlowBoostCost } from './flow-boost';
-import { readRunPriceLedger, summarizeEnergyWindow } from '../util/run-price-ledger';
+import { readRunPriceLedger, summarizeEnergyWindow, HourMode } from '../util/run-price-ledger';
+import { appendJournalEvent, JournalEvent } from '../util/heating-journal';
 import { parseShadowCurveModel, stepShadowCurve } from './shadow-curve';
 import { classifyPriceWindow, decideCoast, parseCoastState, CoastDecision, CoastState, PriceWindow } from './price-shift';
 
@@ -62,6 +63,8 @@ const FLOW_BOOST_BASELINE_HOURS = 3;
 const SHADOW_CURVE_KEY = 'shadow_curve';
 /** Settings key for the coast state (price-shift.ts). */
 const PRICE_COAST_STATE_KEY = 'price_coast_state';
+/** Set while boost writes keep failing, so the alert is posted once per failure streak. */
+const FLOW_BOOST_WRITE_FAIL_KEY = 'flow_boost_write_failing';
 
 // Removed: DEFAULT_HOT_WATER_PEAK_HOURS now comes from HotWaterUsageLearner
 const MIN_SAVINGS_FOR_LEARNING = 0.05; // Minimum savings (SEK-equivalent) to trigger learning on no-change path
@@ -2792,14 +2795,65 @@ export class Optimizer {
         this.logger.warn(`Coast ${coast.action} not written (${applied.zone1HoldReason ?? applied.zone1Error ?? 'no write'}); deciding again next run`);
         return;
       }
-      const before = JSON.stringify(parseCoastState(this.homey.settings.get(PRICE_COAST_STATE_KEY)));
+      const previous = parseCoastState(this.homey.settings.get(PRICE_COAST_STATE_KEY));
       const next: CoastState = coast.state;
-      if (JSON.stringify(next) !== before) this.homey.settings.set(PRICE_COAST_STATE_KEY, next);
+      if (JSON.stringify(next) !== JSON.stringify(previous)) this.homey.settings.set(PRICE_COAST_STATE_KEY, next);
       if (coast.action === 'start' || coast.action === 'end') {
         this.logger.log(`Coast ${coast.action}: ${coast.reason}`);
+        const nowMs = Date.now();
+        const roomC = Number.isFinite(Number(inputs.currentTemp)) ? Number(inputs.currentTemp) : null;
+        const event: JournalEvent = {
+          atMs: nowMs,
+          type: coast.action === 'start' ? 'coast_start' : coast.failed ? 'coast_failed' : 'coast_end',
+          roomC,
+          price: inputs.priceWindow?.currentPrice ?? null,
+          targetC: target ?? null,
+          reason: coast.reason
+        };
+        if (coast.action === 'end' && previous.active && previous.startedAtMs !== undefined) {
+          // What the coast window drew: near zero if the unit really stopped.
+          const used = summarizeEnergyWindow(readRunPriceLedger(this.homey.settings), previous.startedAtMs, nowMs);
+          Object.assign(event, {
+            startedAtMs: previous.startedAtMs,
+            startRoomC: previous.startRoomC,
+            hours: Math.round(((nowMs - previous.startedAtMs) / 3600000) * 100) / 100,
+            energyKWh: Math.round(used.energyKWh * 100) / 100,
+            cost: Math.round(used.cost * 100) / 100
+          });
+        }
+        appendJournalEvent(this.homey.settings, event);
+        if (coast.failed) {
+          void this.postNotice(`Pause heating: ${coast.reason}. Not retried until the expensive hours are over. ` +
+            'If this repeats, raise Curve Stop Margin in the settings.');
+        }
       }
     } catch (error) {
       this.logger.error('Coast commit failed', error);
+    }
+  }
+
+  /**
+   * What the app is doing to zone 1 this hour, for the run-price ledger and the heating journal.
+   * Read after the run, so it reflects this run's decisions. Null without settings.
+   */
+  getHourMode(): HourMode | null {
+    if (!this.homey) return null;
+    try {
+      const boost = parseFlowBoostState(this.homey.settings.get(FLOW_BOOST_STATE_KEY));
+      if (boost.active) return boost.kind === 'preheat' ? 'preheat' : 'boost';
+      if (parseCoastState(this.homey.settings.get(PRICE_COAST_STATE_KEY)).active) return 'coast';
+      return 'none';
+    } catch {
+      return null;
+    }
+  }
+
+  /** Timeline notice for something that needs the user's attention. Never throws. */
+  private async postNotice(excerpt: string): Promise<void> {
+    try {
+      await this.homey?.notifications?.createNotification({ excerpt });
+    } catch (error) {
+      this.logger.warn('Could not post a notice', { error: error instanceof Error ? error.message : String(error) });
     }
   }
 
@@ -2926,12 +2980,43 @@ export class Optimizer {
         // Keep the previous state: an exit is retried next run, an enter or raise re-evaluated.
         this.logger.error(`Flow boost ${decision.action} not confirmed by MELCloud; keeping previous state`);
         logger('flow_boost.write_failed', { action: decision.action });
+        if (!this.homey.settings.get(FLOW_BOOST_WRITE_FAIL_KEY)) {
+          // Once per failure streak: a failed exit is retried every hour.
+          this.homey.settings.set(FLOW_BOOST_WRITE_FAIL_KEY, nowMs);
+          appendJournalEvent(this.homey.settings, {
+            atMs: nowMs, type: 'boost_write_failed', kind: decision.state.kind ?? previous.kind,
+            roomC: Number(inputs.currentTemp), reason: `${decision.action}: ${decision.reason}`
+          });
+          void this.postNotice(`Flow boost: MELCloud did not confirm the ${decision.action} (${reasonText}). ` +
+            (decision.action === 'exit' ? 'Retrying every hour; the unit stays in Flow mode until it succeeds.' : 'Trying again next hour.'));
+        }
         return decision;
+      }
+      if (decision.action !== 'none' && decision.action !== 'hold' && this.homey.settings.get(FLOW_BOOST_WRITE_FAIL_KEY)) {
+        this.homey.settings.unset(FLOW_BOOST_WRITE_FAIL_KEY);
       }
 
       this.homey.settings.set(FLOW_BOOST_STATE_KEY, decision.state);
       if (decision.action !== 'none' && decision.action !== 'hold') {
         this.logger.log(`Flow boost ${decision.action}: ${reasonText}${costText}`);
+      }
+      if (decision.action === 'enter' || decision.action === 'exit' || decision.action === 'release') {
+        const ended = decision.action !== 'enter';
+        appendJournalEvent(this.homey.settings, {
+          atMs: nowMs,
+          type: decision.action === 'enter' ? 'boost_start' : decision.action === 'exit' ? 'boost_end' : 'boost_released',
+          kind: (ended ? previous.kind : decision.state.kind) ?? 'comfort',
+          roomC: Number.isFinite(Number(inputs.currentTemp)) ? Number(inputs.currentTemp) : null,
+          price: inputs.priceWindow?.currentPrice ?? null,
+          targetC: decision.flowTargetC ?? previous.flowTargetC ?? null,
+          ...(ended && previous.startedAtMs !== undefined ? {
+            startedAtMs: previous.startedAtMs,
+            startRoomC: previous.bestRoomC,
+            hours: Math.round(((nowMs - previous.startedAtMs) / 3600000) * 100) / 100,
+            ...(cost ? { energyKWh: Math.round(cost.energyKWh * 100) / 100, cost: Math.round(cost.cost * 100) / 100 } : {})
+          } : {}),
+          reason: decision.reason
+        });
       }
       if ((decision.action === 'exit' || decision.action === 'release') && cost && previous.startedAtMs !== undefined) {
         this.homey.settings.set(FLOW_BOOST_LAST_SUMMARY_KEY, {
