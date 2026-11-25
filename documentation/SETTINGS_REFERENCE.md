@@ -138,6 +138,7 @@ state is kept in `price_coast_state` (not user-facing).
 | `price_shift_preheat_enabled` | false | bool | Run a flow boost in cheap hours before a peak (works with `flow_boost_enabled` on or off) |
 | `price_shift_preheat_lift_c` | 1 | 0.5-2°C | Preheat aims this far above the middle of the comfort band, never above its top |
 | `price_shift_preheat_min_ratio` | 1.25 | 1-2 | Delivered price ratio, peak to now, needed before preheating |
+| `price_shift_preheat_max_hours` | 4 | 1-8 | Preheat starts only this many hours before the first expensive hour at most, and runs at most this long |
 | `preheat_horizon_hours` | 12 | 4-24 h | Hours either side of now that are ranked; how far ahead a peak counts |
 | `preheat_cheap_percentile` | 0.25 | 0.05-0.5 | Share of the ranked hours counted cheap; the same share at the top counts expensive |
 
@@ -155,7 +156,13 @@ clears `price_shift_preheat_min_ratio`, and this hour is among the cheapest
 ranked, so a midday dip before an evening peak counts even after a cheaper night). It keeps going
 while the ratio still clears and the hour is not expensive, and ends when the room is within
 `flow_boost_exit_margin_c` of its target or heating ahead no longer pays (it carries on as a
-comfort boost if the room is still a comfort deficit).
+comfort boost if the room is still a comfort deficit). It starts only within
+`price_shift_preheat_max_hours` of the first expensive hour and never runs longer than that.
+
+Coast after preheat: within `preheat_horizon_hours` of a preheat, a coast may start below the
+band middle (comfort minimum and stop margin still apply), so the unit actually stops in the peak
+the heat was stored for. A preheat still running when the expensive hours begin is treated as
+over for this decision, so the coast starts that same hour.
 
 The app keeps its own heating journal (`src/util/heating-journal.ts`, not user-facing), so price
 shifting can be judged later without anything running outside the app:

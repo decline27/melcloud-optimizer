@@ -28,7 +28,8 @@ const settings: PriceShiftSettings = {
   coastStepC: 3,
   coastDropC: 0.5,
   preheatLiftC: 1,
-  preheatMinRatio: 1.25
+  preheatMinRatio: 1.25,
+  preheatMaxHours: 4
 };
 
 describe('classifyPriceWindow', () => {
@@ -93,7 +94,7 @@ describe('classifyPriceWindow', () => {
 function window(over: Partial<PriceWindow> = {}): PriceWindow {
   return {
     hours: 25, currentPrice: 5.06, cheapAtOrBelow: 2.85, expensiveAtOrAbove: 4.26,
-    isCheap: false, isExpensive: true, upcomingPeakPrice: null, peakRatio: null,
+    isCheap: false, isExpensive: true, upcomingPeakPrice: null, peakRatio: null, hoursToExpensive: null,
     coastWorth: true, preheatWorth: false, preheatHold: false, reason: 'expensive hour (5.06 >= 4.26)', ...over
   };
 }
@@ -110,7 +111,40 @@ const coasting = (over: Partial<CoastState> = {}): CoastState => ({
   active: true, startedAtMs: T0 - HOUR, startRoomC: 21.5, restoreTargetC: 23, coastTargetC: 20, ...over
 });
 
+describe('classifyPriceWindow: preheat lead time', () => {
+  const capped = { ...opts, preheatMaxHours: 4 };
+  it('does not start a night preheat 6 h before the morning peak, only within the cap', () => {
+    // 23 UTC (2.68): cheap, ratio pays, but the first expensive hour (05 UTC, 3.64 in this window) is 6 h away.
+    const early = classifyPriceWindow(LIVE, at(23, 23), capped);
+    expect(early.hoursToExpensive).toBe(6);
+    expect(early.preheatWorth).toBe(false);
+    expect(early.reason).toContain('6 h away');
+    expect(classifyPriceWindow(LIVE, at(23, 23), opts).preheatWorth).toBe(true); // uncapped it would
+    // 02 UTC (2.70), 4 h before: starts.
+    const close = classifyPriceWindow(LIVE, at(2), capped);
+    expect(close.hoursToExpensive).toBe(4);
+    expect(close.preheatWorth).toBe(true);
+  });
+
+  it('still starts the midday preheat 4 h before the afternoon expensive hours', () => {
+    const w = classifyPriceWindow(LIVE, at(10), capped);
+    expect(w.hoursToExpensive).toBe(4);
+    expect(w.preheatWorth).toBe(true);
+  });
+});
+
 describe('decideCoast: starting', () => {
+  it('after a preheat, coasts a room below the band middle, still never below the comfort minimum', () => {
+    // Live 2026-11-24: room 20.5 after the preheat, target 21, middle 21.
+    const after = decideCoast(coastInput({ roomC: 20.5, currentTargetC: 21, afterPreheat: true }), INITIAL_COAST_STATE, settings);
+    expect(after.action).toBe('start');
+    expect(after.targetC).toBe(19);
+    expect(after.reason).toContain('after a preheat');
+    expect(decideCoast(coastInput({ roomC: 20.5, currentTargetC: 21 }), INITIAL_COAST_STATE, settings).action).toBe('none');
+    // 19.5 - 1 = 18.5 is under the 19 minimum: no coast, preheat or not.
+    expect(decideCoast(coastInput({ roomC: 19.5, currentTargetC: 21, afterPreheat: true }), INITIAL_COAST_STATE, settings).action).toBe('none');
+  });
+
   it('drops the target below the room by the stop margin, rounded down to the grid', () => {
     const d = decideCoast(coastInput(), INITIAL_COAST_STATE, settings);
     expect(d.action).toBe('start');

@@ -550,6 +550,11 @@
             <p class="homey-form-helper">Including the grid fee. Heating ahead uses more energy, so a small difference loses money.</p>
           </div>
           <div class="homey-form-col">
+            <label class="homey-form-label" for="price_shift_preheat_max_hours">Heat ahead at most (hours)</label>
+            <input class="homey-form-input" id="price_shift_preheat_max_hours" type="number" min="1" max="8" step="1" value="4" />
+            <p class="homey-form-helper">Starts only this close to the expensive hours, and stops after this long. Heat stored too early leaks away before the peak.</p>
+          </div>
+          <div class="homey-form-col">
             <label class="homey-form-label" for="preheat_horizon_hours">Horizon (hours)</label>
             <input class="homey-form-input" id="preheat_horizon_hours" type="number" min="4" max="24" step="1" value="12" />
             <p class="homey-form-helper">Hours either side of now that are ranked, and how far ahead a peak counts.</p>
@@ -1004,6 +1009,7 @@
         { key: 'price_shift_coast_drop_c', min: 0.5, max: 2, label: 'pause resume drop' },
         { key: 'price_shift_preheat_lift_c', min: 0.5, max: 2, label: 'heat-ahead lift' },
         { key: 'price_shift_preheat_min_ratio', min: 1, max: 2, label: 'heat-ahead price ratio' },
+        { key: 'price_shift_preheat_max_hours', min: 1, max: 8, label: 'heat-ahead hours' },
         { key: 'preheat_horizon_hours', min: 4, max: 24, label: 'price horizon' },
       ];
       const autoSettings = (function () {

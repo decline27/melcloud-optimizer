@@ -81,6 +81,8 @@ export interface PreheatInput {
    * expensive. Entry needs `window`; without `hold`, `window` alone decides both.
    */
   hold?: boolean;
+  /** A preheat ends after this many hours however the prices look. */
+  maxHours?: number;
   /** Preheat aims this far above the middle of the comfort band, °C. */
   liftC: number;
   /** Why the window is open or shut, for the log. */
@@ -177,7 +179,9 @@ export function decideFlowBoost(
     const kind = previous.kind ?? 'comfort';
     if (kind === 'preheat') {
       const comfortWouldRun = settings.enabled && deficitC >= settings.entryDeficitC;
-      if (!preheatKeep) {
+      const ranH = previous.startedAtMs !== undefined ? (nowMs - previous.startedAtMs) / 3600000 : 0;
+      const expired = !!preheat && Number.isFinite(preheat.maxHours) && ranH >= (preheat.maxHours as number) - 0.05;
+      if (!preheatKeep || expired) {
         if (comfortWouldRun) {
           return {
             action: 'hold',
@@ -185,7 +189,11 @@ export function decideFlowBoost(
             state: { ...previous, kind: 'comfort' }
           };
         }
-        const why = !preheat || !preheat.enabled ? 'Preheat turned off' : `Heating ahead no longer pays (${preheat.windowReason})`;
+        const why = !preheat || !preheat.enabled
+          ? 'Preheat turned off'
+          : !preheatKeep
+            ? `Heating ahead no longer pays (${preheat.windowReason})`
+            : `Preheat reached its ${preheat.maxHours} h limit`;
         return { action: 'exit', reason: `${why}; returning to Curve mode`, state: idle };
       }
       if (roomC >= preheatRefC - settings.exitMarginC) {

@@ -49,7 +49,7 @@ import { resolvePriceThresholds } from './price-classifier';
 import { isRoomTargetMode, describeZoneMode, isThermostatChangeInert, getZoneOperationalState, ZoneOperationMode } from '../util/zone-mode';
 import { decideFlowBoost, parseFlowBoostState, flowBoostCost, FlowBoostDecision, FlowBoostCost } from './flow-boost';
 import { readRunPriceLedger, summarizeEnergyWindow, HourMode } from '../util/run-price-ledger';
-import { appendJournalEvent, JournalEvent } from '../util/heating-journal';
+import { appendJournalEvent, readJournalEvents, JournalEvent } from '../util/heating-journal';
 import { parseShadowCurveModel, stepShadowCurve } from './shadow-curve';
 import { classifyPriceWindow, decideCoast, parseCoastState, CoastDecision, CoastState, PriceWindow } from './price-shift';
 
@@ -2706,7 +2706,8 @@ export class Optimizer {
         horizonHours: shift.horizonHours,
         cheapShare: shift.cheapShare,
         gridFee: this.getGridFee(),
-        preheatMinRatio: shift.preheatMinRatio
+        preheatMinRatio: shift.preheatMinRatio,
+        preheatMaxHours: shift.preheatMaxHours
       });
       if (shift.coastEnabled || shift.preheatEnabled) {
         logger('price_shift.window', {
@@ -2718,7 +2719,8 @@ export class Optimizer {
           peakRatio: window.peakRatio,
           coastWorth: window.coastWorth,
           preheatWorth: window.preheatWorth,
-          preheatHold: window.preheatHold
+          preheatHold: window.preheatHold,
+          hoursToExpensive: window.hoursToExpensive
         });
       }
       return window;
@@ -2737,12 +2739,24 @@ export class Optimizer {
       if (!shift.coastEnabled && !previous.active && !previous.blockedUntilNotExpensive) return null;
       const window: PriceWindow = inputs.priceWindow ?? {
         hours: 0, currentPrice: null, cheapAtOrBelow: null, expensiveAtOrAbove: null, isCheap: false,
-        isExpensive: false, upcomingPeakPrice: null, peakRatio: null, coastWorth: false, preheatWorth: false,
-        preheatHold: false, reason: 'no price window'
+        isExpensive: false, upcomingPeakPrice: null, peakRatio: null, hoursToExpensive: null, coastWorth: false,
+        preheatWorth: false, preheatHold: false, reason: 'no price window'
       };
+      // A preheat never runs into an expensive hour (its hold needs a non-expensive hour), so a
+      // preheat still active now ends in this run's flow boost step, after the setpoint is
+      // written. Treat it as over, so the coast that makes the stored heat pay starts this hour
+      // rather than the next. (A comfort deficit that would keep the boost running means a room
+      // at least 1.5 °C under the band middle, where no coast target clears the comfort minimum.)
+      const nowMs = Date.now();
+      const boost = parseFlowBoostState(this.homey.settings.get(FLOW_BOOST_STATE_KEY));
+      const preheatEnding = boost.active && boost.kind === 'preheat' && window.isExpensive;
+      const lastPreheatEnd = readJournalEvents(this.homey.settings)
+        .filter(e => (e.type === 'boost_end' || e.type === 'boost_released') && e.kind === 'preheat')
+        .reduce((latest, e) => Math.max(latest, e.atMs), -Infinity);
+      const afterPreheat = preheatEnding || nowMs - lastPreheatEnd <= shift.horizonHours * 3600000;
       return decideCoast({
-        nowMs: Date.now(),
-        zoneMode: inputs.operationModeZone1,
+        nowMs,
+        zoneMode: preheatEnding ? ZoneOperationMode.Curve : inputs.operationModeZone1,
         zoneHeating: getZoneOperationalState(inputs.deviceState as Record<string, unknown>, 'Zone1') === 'heating',
         roomC: Number(inputs.currentTemp),
         currentTargetC: inputs.safeCurrentTarget,
@@ -2750,7 +2764,8 @@ export class Optimizer {
         comfortMaxC: inputs.constraintsBand.maxTemp,
         gateOffsetC: this.thermalController.getCurveGateOffset(),
         gridStepC: this.getZone1Constraints().tempStep,
-        boostActive: this.isFlowBoostActive(),
+        boostActive: boost.active && !preheatEnding,
+        afterPreheat,
         reactMinutes: this.minSetpointChangeMinutes,
         window
       }, previous, shift);
@@ -2920,6 +2935,7 @@ export class Optimizer {
           enabled: shift.preheatEnabled,
           window: inputs.priceWindow?.preheatWorth === true,
           hold: inputs.priceWindow?.preheatHold === true,
+          maxHours: shift.preheatMaxHours,
           liftC: shift.preheatLiftC,
           windowReason: inputs.priceWindow?.reason ?? 'no price window'
         }

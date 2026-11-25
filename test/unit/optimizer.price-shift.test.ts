@@ -41,13 +41,15 @@ describe('Optimizer: coasting in Curve mode', () => {
     getDeviceState: jest.fn(),
     setDeviceTemperature: jest.fn().mockResolvedValue(true),
     setZoneTemperature: jest.fn().mockResolvedValue(true),
-    setTankTemperature: jest.fn().mockResolvedValue(true)
+    setTankTemperature: jest.fn().mockResolvedValue(true),
+    setOperationMode: jest.fn().mockResolvedValue(true),
+    setHeatFlowTemperature: jest.fn().mockResolvedValue(true)
   };
   const mockTibber: any = { getPrices: jest.fn() };
-  const device = (roomC: number, targetC: number, idle = false) => ({
+  const device = (roomC: number, targetC: number, idle = false, zoneMode = 2) => ({
     RoomTemperature: roomC, RoomTemperatureZone1: roomC,
     SetTemperature: targetC, SetTemperatureZone1: targetC,
-    OutdoorTemperature: 0, OperationModeZone1: 2, IdleZone1: idle,
+    OutdoorTemperature: 0, OperationModeZone1: zoneMode, IdleZone1: idle, FlowTemperature: 43,
     OperationMode: idle ? 0 : 2 // unit space heating while the zone is not idle
   });
 
@@ -142,6 +144,26 @@ describe('Optimizer: coasting in Curve mode', () => {
     mockMel.getDeviceState.mockResolvedValue(device(21.2, 20, true));
     await optimizer.runOptimization();
     expect(store.price_coast_state).toEqual({ active: false });
+  });
+
+  test('a preheat still running when the expensive hours begin ends, and the coast starts the same hour below the band middle', async () => {
+    store.price_shift_preheat_enabled = true;
+    store.flow_boost_state = {
+      active: true, deficitSinceMs: null, startedAtMs: NOW0 - 3 * HOUR, lastWriteAtMs: NOW0 - 3 * HOUR,
+      flowTargetC: 43, bestRoomC: 20, lastProgressAtMs: NOW0 - 3 * HOUR, kind: 'preheat'
+    };
+    const peak = Math.floor(NOW0 / HOUR) * HOUR;
+    mockTibber.getPrices.mockResolvedValue(prices(peak));
+    // Room 20.5 after the preheat: under the 21 °C middle, so only the after-preheat rule coasts it.
+    mockMel.getDeviceState.mockResolvedValue(device(20.5, 21, false, 1));
+    const optimizer = makeOptimizer();
+
+    await optimizer.runOptimization();
+    expect(mockMel.setDeviceTemperature).toHaveBeenCalledWith('device-1', 1, 19);
+    expect(mockMel.setOperationMode).toHaveBeenCalledWith('device-1', 1, 2, 1);
+    expect(store.price_coast_state).toMatchObject({ active: true, coastTargetC: 19, restoreTargetC: 21 });
+    expect((store.flow_boost_state as any).active).toBe(false);
+    expect((store.heating_journal_events as any[]).map(e => e.type).sort()).toEqual(['boost_end', 'coast_start']);
   });
 
   test('does not coast a room below the middle of the comfort range', async () => {

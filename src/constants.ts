@@ -220,6 +220,12 @@ export const PRICE_SHIFT_CONSTANTS = {
     DEFAULT_PREHEAT_LIFT_C: 1,
     /** Delivered peak-to-now ratio before preheating pays: about 1.17-1.3 for +1 K (2026-08-01 research). */
     DEFAULT_PREHEAT_MIN_RATIO: 1.25,
+    /**
+     * Preheat only starts this close to the first expensive hour, and never runs longer. Live
+     * 2026-11-24/25: a 3 h preheat right before the evening peak paid; an 8 h one through the
+     * night held the room level on a colder night and saved nothing in the morning peak.
+     */
+    DEFAULT_PREHEAT_MAX_HOURS: 4,
 };
 
 export const OPTIMIZATION_CONSTANTS = {

@@ -259,6 +259,17 @@ describe('decideFlowBoost: preheat', () => {
     expect(done.reason).toContain('Preheat done');
   });
 
+  it('ends a preheat at its hour limit even while heating ahead still pays', () => {
+    const hold = { ...shut, hold: true, maxHours: 4 };
+    const young = active({ kind: 'preheat', flowTargetC: 42, startedAtMs: T0 - 3 * HOUR });
+    expect(decideFlowBoost(pre({ zoneMode: 1, preheat: hold }), young, settings).action).not.toBe('exit');
+    // Runs are hourly and a little late or early: 4 h less a few seconds counts as 4 h.
+    const old = active({ kind: 'preheat', flowTargetC: 42, startedAtMs: T0 - 4 * HOUR + 20000 });
+    const d = decideFlowBoost(pre({ zoneMode: 1, preheat: { ...hold, window: true } }), old, settings);
+    expect(d.action).toBe('exit');
+    expect(d.reason).toContain('4 h limit');
+  });
+
   it('keeps a running preheat going while heating now still pays (hold), but never starts on hold alone', () => {
     const running = active({ kind: 'preheat', flowTargetC: 42 });
     const hold = { ...shut, hold: true };

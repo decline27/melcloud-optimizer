@@ -259,6 +259,7 @@ export class SettingsLoader {
             coastDropC: this.getNumber('price_shift_coast_drop_c', d.DEFAULT_COAST_DROP_C, { min: 0.5, max: 2 }),
             preheatLiftC: this.getNumber('price_shift_preheat_lift_c', d.DEFAULT_PREHEAT_LIFT_C, { min: 0.5, max: 2 }),
             preheatMinRatio: this.getNumber('price_shift_preheat_min_ratio', d.DEFAULT_PREHEAT_MIN_RATIO, { min: 1, max: 2 }),
+            preheatMaxHours: this.getNumber('price_shift_preheat_max_hours', d.DEFAULT_PREHEAT_MAX_HOURS, { min: 1, max: 8 }),
         };
     }
 
