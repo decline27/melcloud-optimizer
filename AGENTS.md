@@ -63,6 +63,15 @@ const band = getComfortBand(homey.settings, isOccupied);
 
 **Never hardcode temperature values** - users set their own comfort preferences.
 
+**One owner-approved exception (2026-11-26): a price coast guards the room, not the target.** In
+Curve mode the zone target is an on/off gate, so to stop the unit it must sit the stop margin
+below the room. A coast (`decideCoast` in `src/services/price-shift.ts`) may set the target up to
+`curve_gate_off_offset_c` below the comfort minimum, but only starts when the room minus
+`price_shift_coast_drop_c` is still at or above the minimum, and ends when the room has fallen
+that drop. The 5-minute poll ends it early, at most once an hour, and so does a run that stops early.
+Do not tighten this back to "target >= minimum". With a 20-22 band and the room at 20.5, that
+rule made coasting impossible.
+
 ### 4. COP Normalization
 
 Always use `CopNormalizer.normalize()` for COP values. It:
