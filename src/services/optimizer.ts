@@ -49,9 +49,9 @@ import { resolvePriceThresholds } from './price-classifier';
 import { isRoomTargetMode, describeZoneMode, isThermostatChangeInert, getZoneOperationalState, ZoneOperationMode } from '../util/zone-mode';
 import { decideFlowBoost, parseFlowBoostState, flowBoostCost, FlowBoostDecision, FlowBoostCost } from './flow-boost';
 import { readRunPriceLedger, summarizeEnergyWindow, HourMode } from '../util/run-price-ledger';
-import { appendJournalEvent, readJournalEvents, JournalEvent } from '../util/heating-journal';
+import { appendJournalEvent, JournalEvent } from '../util/heating-journal';
 import { parseShadowCurveModel, stepShadowCurve } from './shadow-curve';
-import { classifyPriceWindow, decideCoast, parseCoastState, CoastDecision, CoastState, PriceWindow } from './price-shift';
+import { classifyPriceWindow, coastFloorC, decideCoast, PRICE_COAST_STATE_KEY, parseCoastState, CoastDecision, CoastState, PriceWindow } from './price-shift';
 
 /** Homey setting holding the flow boost state (FlowBoostState). */
 const FLOW_BOOST_STATE_KEY = 'flow_boost_state';
@@ -62,7 +62,6 @@ const FLOW_BOOST_BASELINE_HOURS = 3;
 /** Shadow curve model and daily comparison (shadow-curve.ts): learned and logged, never written. */
 const SHADOW_CURVE_KEY = 'shadow_curve';
 /** Settings key for the coast state (price-shift.ts). */
-const PRICE_COAST_STATE_KEY = 'price_coast_state';
 /** Set while boost writes keep failing, so the alert is posted once per failure streak. */
 const FLOW_BOOST_WRITE_FAIL_KEY = 'flow_boost_write_failing';
 
@@ -1173,7 +1172,42 @@ export class Optimizer {
       return this.buildOptimizationResult(inputs, zone1Result, zone2Result, tankResult, savings, applied);
     } catch (error) {
       this.logger.error('Optimization run failed', error);
+      await this.endCoastAfterFailedRun(error);
       return this.handleOptimizationError(error, logger);
+    }
+  }
+
+  /**
+   * A run that stopped early (stale prices, MELCloud unreachable) cannot judge a running coast,
+   * and a coast target may sit below the comfort minimum (the room is guarded only by the coast
+   * ending). So such a coast ends here: the replaced target goes back, within the band. A coast
+   * target inside the band is left as a safe hold. Respects the setpoint lockout; never throws.
+   */
+  private async endCoastAfterFailedRun(error: unknown): Promise<void> {
+    if (!this.homey) return;
+    try {
+      const previous = parseCoastState(this.homey.settings.get(PRICE_COAST_STATE_KEY));
+      if (!previous.active || previous.restoreTargetC === undefined || previous.coastTargetC === undefined) return;
+      const band = this.getCurrentComfortBand();
+      if (previous.coastTargetC >= band.minTemp - 1e-6) return;
+      const last = Number(this.homey.settings.get('last_setpoint_change_ms')) || this.getZone1State().timestamp || 0;
+      if (last > 0 && Date.now() - last < this.minSetpointChangeMinutes * 60000) return;
+      const target = Math.min(band.maxTemp, Math.max(band.minTemp, previous.restoreTargetC));
+      await this.melCloud.setDeviceTemperature(this.deviceId, this.buildingId, target);
+      this.stateManager.recordZone1Change(target);
+      this.stateManager.saveToSettings(this.homey);
+      this.homey.settings.set(PRICE_COAST_STATE_KEY, { active: false });
+      const why = error instanceof OptimizationAbort ? error.result.reason : error instanceof Error ? error.message : String(error);
+      const reason = `Optimizer run stopped early (${String(why).trim()}); coast ended, target back to ${target.toFixed(1)}°C`;
+      this.logger.log(`Coast end: ${reason}`);
+      appendJournalEvent(this.homey.settings, {
+        atMs: Date.now(), type: 'coast_end', targetC: target, startedAtMs: previous.startedAtMs,
+        startRoomC: previous.startRoomC,
+        ...(previous.startedAtMs !== undefined ? { hours: Math.round(((Date.now() - previous.startedAtMs) / 3600000) * 100) / 100 } : {}),
+        reason
+      });
+    } catch (restoreError) {
+      this.logger.error('Could not end the coast after a failed run', restoreError);
     }
   }
 
@@ -1808,10 +1842,12 @@ export class Optimizer {
     // and back to restart it, each in one write, so coast writes use the coast step setting as
     // their ramp limit. Everything else about the constraints still applies.
     const coastStepC = this.settingsLoader?.loadPriceShiftSettings().coastStepC ?? this.getZone1Constraints().tempStep;
-    const coastConstraints = (proposedC: number) => applySetpointConstraints({
+    // A coast target may sit up to the stop margin below the comfort minimum (coastFloorC): the
+    // room is guarded in decideCoast instead. A restore uses the band as usual.
+    const coastConstraints = (proposedC: number, floorC: number = finalConstraintsBand.minTemp) => applySetpointConstraints({
       proposedC,
       currentTargetC: safeCurrentTarget,
-      minC: finalConstraintsBand.minTemp,
+      minC: floorC,
       maxC: finalConstraintsBand.maxTemp,
       stepC: this.getZone1Constraints().tempStep,
       deadbandC: this.getZone1Constraints().deadband,
@@ -1820,9 +1856,13 @@ export class Optimizer {
       maxDeltaPerChangeC: Math.max(this.getZone1Constraints().tempStep, coastStepC)
     });
     let coast = this.decideCoastForRun(inputs);
+    const coastFloor = coastFloorC({
+      comfortMinC: finalConstraintsBand.minTemp,
+      gateOffsetC: this.thermalController.getCurveGateOffset()
+    });
     if (coast?.action === 'start') {
       // Only start if one write gets the target low enough to stop the unit.
-      const check = coastConstraints(coast.targetC as number);
+      const check = coastConstraints(coast.targetC as number, coastFloor);
       const stopsBelowC = (currentTemp as number) - this.thermalController.getCurveGateOffset() + 1e-6;
       if (!check.changed || check.lockoutActive || check.constrainedC > stopsBelowC) {
         coast = {
@@ -1839,7 +1879,9 @@ export class Optimizer {
       desiredTarget = targetTemp;
       adjustmentReason += ` + Coast ${coast!.action}: ${coast!.reason}`;
     }
-    const zone1FinalConstraints = coastWrite ? coastConstraints(targetTemp) : applySetpointConstraints({
+    const zone1FinalConstraints = coastWrite
+      ? coastConstraints(targetTemp, coast!.action === 'end' ? finalConstraintsBand.minTemp : coastFloor)
+      : applySetpointConstraints({
       proposedC: targetTemp,
       currentTargetC: safeCurrentTarget,
       minC: finalConstraintsBand.minTemp,
@@ -2745,15 +2787,15 @@ export class Optimizer {
       // A preheat never runs into an expensive hour (its hold needs a non-expensive hour), so a
       // preheat still active now ends in this run's flow boost step, after the setpoint is
       // written. Treat it as over, so the coast that makes the stored heat pay starts this hour
-      // rather than the next. (A comfort deficit that would keep the boost running means a room
-      // at least 1.5 °C under the band middle, where no coast target clears the comfort minimum.)
+      // rather than the next. Not when a comfort deficit will carry it on as a comfort boost
+      // (flow-boost.ts): the zone then stays in Flow mode and a coast would only fight it.
       const nowMs = Date.now();
       const boost = parseFlowBoostState(this.homey.settings.get(FLOW_BOOST_STATE_KEY));
-      const preheatEnding = boost.active && boost.kind === 'preheat' && window.isExpensive;
-      const lastPreheatEnd = readJournalEvents(this.homey.settings)
-        .filter(e => (e.type === 'boost_end' || e.type === 'boost_released') && e.kind === 'preheat')
-        .reduce((latest, e) => Math.max(latest, e.atMs), -Infinity);
-      const afterPreheat = preheatEnding || nowMs - lastPreheatEnd <= shift.horizonHours * 3600000;
+      const boostSettings = this.settingsLoader.loadFlowBoostSettings();
+      const bandMidC = (inputs.constraintsBand.minTemp + inputs.constraintsBand.maxTemp) / 2;
+      const comfortDeficitC = Math.min(inputs.safeCurrentTarget, bandMidC) - Number(inputs.currentTemp);
+      const carriesOnAsComfort = boostSettings.enabled && comfortDeficitC >= boostSettings.entryDeficitC;
+      const preheatEnding = boost.active && boost.kind === 'preheat' && window.isExpensive && !carriesOnAsComfort;
       return decideCoast({
         nowMs,
         zoneMode: preheatEnding ? ZoneOperationMode.Curve : inputs.operationModeZone1,
@@ -2765,7 +2807,6 @@ export class Optimizer {
         gateOffsetC: this.thermalController.getCurveGateOffset(),
         gridStepC: this.getZone1Constraints().tempStep,
         boostActive: boost.active && !preheatEnding,
-        afterPreheat,
         reactMinutes: this.minSetpointChangeMinutes,
         window
       }, previous, shift);

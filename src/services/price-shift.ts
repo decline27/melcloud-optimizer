@@ -261,8 +261,6 @@ export interface CoastInput {
   /** Setpoint grid (rounding step), °C. */
   gridStepC: number;
   boostActive: boolean;
-  /** A preheat ran within the horizon: the coast may start below the band middle. */
-  afterPreheat?: boolean;
   /** Minutes the unit gets to react before a coast that left it heating is called failed. */
   reactMinutes: number;
   window: PriceWindow;
@@ -283,10 +281,30 @@ export interface CoastDecision {
 
 const EPS = 1e-6;
 
+/** Settings key of the persisted coast state. */
+export const PRICE_COAST_STATE_KEY = 'price_coast_state';
+
+/**
+ * Lowest target a coast writes: the comfort minimum less the stop margin. The room is guarded
+ * separately (a coast starts only where its drop ends at or above the minimum, and ends on it).
+ */
+export function coastFloorC(input: { comfortMinC: number; gateOffsetC: number }): number {
+  return input.comfortMinC - Math.max(0, input.gateOffsetC);
+}
+
+/**
+ * For the 5-minute poll: a running coast whose room has fallen its full drop should end now, not
+ * at the next hourly run. The coast target may sit below the comfort minimum (coastFloorC), so
+ * waiting up to an hour would let the room fall further than the guard allows.
+ */
+export function coastReachedEnd(state: CoastState, roomC: number | null, coastDropC: number): boolean {
+  if (!state.active || state.startRoomC === undefined || roomC === null || !Number.isFinite(roomC)) return false;
+  return roomC <= state.startRoomC - coastDropC + EPS;
+}
+
 export function decideCoast(input: CoastInput, previous: CoastState, settings: PriceShiftSettings): CoastDecision {
   const { roomC, window } = input;
   const fmt = (v: number) => v.toFixed(1);
-  const bandMidC = (input.comfortMinC + input.comfortMaxC) / 2;
   // The block lasts while the hours stay expensive; it clears on the first other hour.
   const blocked = previous.blockedUntilNotExpensive === true && window.isExpensive;
   const idle: CoastState = blocked ? { active: false, blockedUntilNotExpensive: true } : { active: false };
@@ -334,14 +352,22 @@ export function decideCoast(input: CoastInput, previous: CoastState, settings: P
   if (input.boostActive) return { action: 'none', reason: 'Flow boost running', state: idle };
   if (!window.isExpensive) return { action: 'none', reason: `Not an expensive hour (${window.reason})`, state: idle };
   if (!window.coastWorth) return { action: 'none', reason: 'Expensive hour, but the price spread is too small to matter', state: idle };
-  if (roomC < bandMidC && !input.afterPreheat) {
-    return { action: 'none', reason: `Expensive hour, but room ${fmt(roomC)}°C is below the ${fmt(bandMidC)}°C middle of the comfort range`, state: idle };
+  // Room guard (owner's choice 2026-11-26): the coast ends once the room has fallen coastDropC,
+  // so it may only start where that end is still at or above the comfort minimum. The target
+  // itself may sit up to the stop margin below the minimum: in Curve mode it is an on/off gate,
+  // not a temperature the room is taken to.
+  if (roomC - settings.coastDropC < input.comfortMinC - EPS) {
+    return {
+      action: 'none',
+      reason: `Expensive hour, but room ${fmt(roomC)}°C is within the ${fmt(settings.coastDropC)}°C coast drop of the ${fmt(input.comfortMinC)}°C comfort minimum`,
+      state: idle
+    };
   }
   const step = input.gridStepC > 0 ? input.gridStepC : 0.5;
   // Rounded down: rounding up could leave the target too close to the room to stop the unit.
   const coastTargetC = Math.floor((roomC - input.gateOffsetC) / step + EPS) * step;
-  if (coastTargetC < input.comfortMinC - EPS) {
-    return { action: 'none', reason: `Expensive hour, but a target low enough to stop the unit (${fmt(coastTargetC)}°C) is below the comfort minimum`, state: idle };
+  if (coastTargetC < coastFloorC(input) - EPS) {
+    return { action: 'none', reason: `Expensive hour, but a target low enough to stop the unit (${fmt(coastTargetC)}°C) is more than the stop margin below the comfort minimum`, state: idle };
   }
   if (coastTargetC >= input.currentTargetC - EPS) {
     return { action: 'none', reason: `Expensive hour; target ${fmt(input.currentTargetC)}°C already at or below ${fmt(coastTargetC)}°C`, state: idle };
@@ -349,7 +375,7 @@ export function decideCoast(input: CoastInput, previous: CoastState, settings: P
   return {
     action: 'start',
     targetC: coastTargetC,
-    reason: `Expensive hour (${window.reason}), room ${fmt(roomC)}°C${input.afterPreheat && roomC < bandMidC ? ' after a preheat' : ''}: coasting, target ${fmt(input.currentTargetC)} -> ${fmt(coastTargetC)}°C`,
+    reason: `Expensive hour (${window.reason}), room ${fmt(roomC)}°C: coasting, target ${fmt(input.currentTargetC)} -> ${fmt(coastTargetC)}°C`,
     state: {
       active: true,
       startedAtMs: input.nowMs,

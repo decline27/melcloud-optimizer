@@ -1,5 +1,6 @@
 import {
   classifyPriceWindow,
+  coastReachedEnd,
   decideCoast,
   parseCoastState,
   CoastInput,
@@ -134,15 +135,29 @@ describe('classifyPriceWindow: preheat lead time', () => {
 });
 
 describe('decideCoast: starting', () => {
-  it('after a preheat, coasts a room below the band middle, still never below the comfort minimum', () => {
-    // Live 2026-11-24: room 20.5 after the preheat, target 21, middle 21.
-    const after = decideCoast(coastInput({ roomC: 20.5, currentTargetC: 21, afterPreheat: true }), INITIAL_COAST_STATE, settings);
-    expect(after.action).toBe('start');
-    expect(after.targetC).toBe(19);
-    expect(after.reason).toContain('after a preheat');
-    expect(decideCoast(coastInput({ roomC: 20.5, currentTargetC: 21 }), INITIAL_COAST_STATE, settings).action).toBe('none');
-    // 19.5 - 1 = 18.5 is under the 19 minimum: no coast, preheat or not.
-    expect(decideCoast(coastInput({ roomC: 19.5, currentTargetC: 21, afterPreheat: true }), INITIAL_COAST_STATE, settings).action).toBe('none');
+  it('coasts from any room whose coast drop still ends at or above the comfort minimum (room guard)', () => {
+    // Live 2026-11-26: band 20-22, room 20.5, target 22. The target may go to 19.5, under the
+    // minimum, because the coast ends once the room reaches 20.0.
+    const band = { comfortMinC: 20, comfortMaxC: 22, gridStepC: 0.5, currentTargetC: 22 };
+    const d = decideCoast(coastInput({ ...band, roomC: 20.5 }), INITIAL_COAST_STATE, settings);
+    expect(d.action).toBe('start');
+    expect(d.targetC).toBe(19.5);
+    // 20.4 - 0.5 drop would end under 20: no coast.
+    const close = decideCoast(coastInput({ ...band, roomC: 20.4 }), INITIAL_COAST_STATE, settings);
+    expect(close.action).toBe('none');
+    expect(close.reason).toContain('coast drop');
+    // The room it ends at is the guard: 20.5 -> 20.0 ends the coast and restores the target.
+    const ended = decideCoast(coastInput({ ...band, roomC: 20, zoneHeating: false }),
+      coasting({ startRoomC: 20.5, restoreTargetC: 22, coastTargetC: 19.5 }), settings);
+    expect(ended.action).toBe('end');
+    expect(ended.targetC).toBe(22);
+  });
+
+  it('never targets more than the stop margin below the comfort minimum', () => {
+    // 20.6 - 1 = 19.6, rounded down to 19 on a 1 °C grid: more than 1 °C under the 20.1 minimum.
+    const d = decideCoast(coastInput({ roomC: 20.6, comfortMinC: 20.1, comfortMaxC: 22 }), INITIAL_COAST_STATE, settings);
+    expect(d.action).toBe('none');
+    expect(d.reason).toContain('stop margin below the comfort minimum');
   });
 
   it('drops the target below the room by the stop margin, rounded down to the grid', () => {
@@ -152,25 +167,22 @@ describe('decideCoast: starting', () => {
     expect(d.state).toMatchObject({ active: true, startRoomC: 21.5, restoreTargetC: 23, coastTargetC: 20 });
   });
 
-  it('only coasts a room at or above the middle of the comfort range', () => {
-    const d = decideCoast(coastInput({ roomC: 20.5 }), INITIAL_COAST_STATE, settings);
-    expect(d.action).toBe('none');
-    expect(d.reason).toContain('middle of the comfort range');
-    expect(decideCoast(coastInput({ roomC: 21 }), INITIAL_COAST_STATE, settings).action).toBe('start');
-  });
-
-  it('never targets below the comfort minimum', () => {
-    const d = decideCoast(coastInput({ roomC: 21, comfortMinC: 20.5, comfortMaxC: 21.5 }), INITIAL_COAST_STATE, settings);
-    expect(d.action).toBe('none');
-    expect(d.reason).toContain('comfort minimum');
-  });
-
   it('does nothing when off, outside Curve mode, while boosting, or outside expensive hours', () => {
     expect(decideCoast(coastInput(), INITIAL_COAST_STATE, { ...settings, coastEnabled: false }).action).toBe('none');
     expect(decideCoast(coastInput({ zoneMode: 1 }), INITIAL_COAST_STATE, settings).action).toBe('none');
     expect(decideCoast(coastInput({ boostActive: true }), INITIAL_COAST_STATE, settings).action).toBe('none');
     expect(decideCoast(coastInput({ window: window({ isExpensive: false, coastWorth: false }) }), INITIAL_COAST_STATE, settings).action).toBe('none');
     expect(decideCoast(coastInput({ window: window({ coastWorth: false }) }), INITIAL_COAST_STATE, settings).action).toBe('none');
+  });
+});
+
+describe('coastReachedEnd (5-minute poll guard)', () => {
+  it('is true once the room has fallen the full drop of a running coast, and never for an idle one', () => {
+    const c = coasting({ startRoomC: 20.5 });
+    expect(coastReachedEnd(c, 20.5, 0.5)).toBe(false);
+    expect(coastReachedEnd(c, 20.0, 0.5)).toBe(true);
+    expect(coastReachedEnd(c, null, 0.5)).toBe(false);
+    expect(coastReachedEnd(INITIAL_COAST_STATE, 18, 0.5)).toBe(false);
   });
 });
 

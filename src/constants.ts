@@ -234,6 +234,11 @@ export const PRICE_SHIFT_CONSTANTS = {
      * night held the room level on a colder night and saved nothing in the morning peak.
      */
     DEFAULT_PREHEAT_MAX_HOURS: 4,
+    /**
+     * The 5-minute poll ends a coast whose room has fallen its drop, but only this long after the
+     * last setpoint write: the owner's rule is at most one setpoint change per hour.
+     */
+    COAST_GUARD_MIN_GAP_MINUTES: 60,
 };
 
 export const OPTIMIZATION_CONSTANTS = {

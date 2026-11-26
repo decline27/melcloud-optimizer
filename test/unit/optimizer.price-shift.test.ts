@@ -190,14 +190,74 @@ describe('Optimizer: coasting in Curve mode', () => {
     expect(events[0]).toMatchObject({ startedAtMs: NOW0 - 6 * HOUR, hours: 6 });
   });
 
-  test('does not coast a room below the middle of the comfort range', async () => {
+  test('band 20-22: coasts a 20.5 °C room with the target under the minimum, holds it there, and ends at 20.0', async () => {
+    store.comfort_lower_occupied = 20;
+    store.comfort_upper_occupied = 22;
+    const peak = Math.floor(NOW0 / HOUR) * HOUR;
+    const twoHourPeak = () => {
+      const p = prices(peak);
+      p.prices = p.prices.map(x => (Date.parse(x.time) === peak + HOUR ? { ...x, price: 5.0 } : x));
+      return p;
+    };
+    mockTibber.getPrices.mockResolvedValue(twoHourPeak());
+    mockMel.getDeviceState.mockResolvedValue(device(20.5, 22));
+    const optimizer = new Optimizer(mockMel, mockTibber, 'device-1', 1, createMockLogger() as any, undefined, homey);
+    optimizer.setTemperatureConstraints(20, 22, 1);
+
+    await optimizer.runOptimization();
+    expect(mockMel.setDeviceTemperature).toHaveBeenCalledWith('device-1', 1, 19);
+    expect(store.price_coast_state).toMatchObject({ active: true, coastTargetC: 19, restoreTargetC: 22 });
+
+    // Still expensive, unit idle, room unchanged: the coast holds at 19 and nothing clamps it to 20.
+    now = NOW0 + HOUR;
+    mockMel.setDeviceTemperature.mockClear();
+    mockTibber.getPrices.mockResolvedValue(twoHourPeak());
+    mockMel.getDeviceState.mockResolvedValue(device(20.5, 19, true));
+    await optimizer.runOptimization();
+    expect(mockMel.setDeviceTemperature).not.toHaveBeenCalledWith('device-1', 1, 20);
+    expect(store.price_coast_state).toMatchObject({ active: true });
+
+    // The room reaches the 20 °C minimum: the coast ends and the target goes back.
+    now = NOW0 + HOUR + 20 * 60000;
+    mockTibber.getPrices.mockResolvedValue(twoHourPeak());
+    mockMel.getDeviceState.mockResolvedValue(device(20, 19, true));
+    await optimizer.runOptimization();
+    expect(mockMel.setDeviceTemperature).toHaveBeenCalledWith('device-1', 1, 22);
+    expect(store.price_coast_state).toEqual({ active: false });
+  });
+
+  test('a run that stops early ends a coast whose target is under the comfort minimum', async () => {
+    store.comfort_lower_occupied = 20;
+    store.comfort_upper_occupied = 22;
     const peak = Math.floor(NOW0 / HOUR) * HOUR;
     mockTibber.getPrices.mockResolvedValue(prices(peak));
-    mockMel.getDeviceState.mockResolvedValue(device(20.5, 23));
+    mockMel.getDeviceState.mockResolvedValue(device(20.5, 22));
+    const optimizer = new Optimizer(mockMel, mockTibber, 'device-1', 1, createMockLogger() as any, undefined, homey);
+    optimizer.setTemperatureConstraints(20, 22, 1);
+    await optimizer.runOptimization();
+    expect(store.price_coast_state).toMatchObject({ active: true, coastTargetC: 19 });
+
+    // An hour later the prices are stale (still the old hour's): the run aborts, the coast ends.
+    now = NOW0 + HOUR + 10 * 60000;
+    mockMel.setDeviceTemperature.mockClear();
+    mockMel.getDeviceState.mockResolvedValue(device(20.5, 19, true));
+    const result = await optimizer.runOptimization();
+    expect(result.reason).toContain('Stale price data');
+    expect(mockMel.setDeviceTemperature).toHaveBeenCalledWith('device-1', 1, 22);
+    expect(store.price_coast_state).toEqual({ active: false });
+    const last = (store.heating_journal_events as any[]).slice(-1)[0];
+    expect(last).toMatchObject({ type: 'coast_end', targetC: 22 });
+    expect(last.reason).toContain('stopped early');
+  });
+
+  test('does not coast a room whose coast drop would end under the comfort minimum', async () => {
+    const peak = Math.floor(NOW0 / HOUR) * HOUR;
+    mockTibber.getPrices.mockResolvedValue(prices(peak));
+    mockMel.getDeviceState.mockResolvedValue(device(19.4, 23));
 
     await makeOptimizer().runOptimization();
     const writes = mockMel.setDeviceTemperature.mock.calls.map((c: unknown[]) => c[2]);
-    expect(writes.every((t: number) => t > 20.5)).toBe(true);
+    expect(writes.every((t: number) => t >= 19)).toBe(true);
     expect(store.price_coast_state).toBeUndefined();
   });
 

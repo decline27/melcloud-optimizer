@@ -532,7 +532,7 @@
           <input type="checkbox" id="price_shift_coast_enabled" />
           <span>Pause heating in expensive hours (Curve mode)</span>
         </label>
-        <p class="homey-form-helper">In the most expensive hours (the same share as the cheap percentile below, ranked over the hours around now) and only while the room is at or above the middle of your Home comfort range, the target is set just below the room so the heat pump stops. One write sets it, one write puts it back when the expensive hours end or the room has dropped by the amount below. Never below your comfort minimum. Checked once an hour; between checks the heat pump's own thermostat at the lowered target is the limit.</p>
+        <p class="homey-form-helper">In the most expensive hours (the same share as the cheap percentile below, ranked over the hours around now) the target is set just below the room so the heat pump stops. One write sets it, one write puts it back when the expensive hours end or the room has dropped by the amount below. It only starts when that drop still leaves the room at or above your comfort minimum, so the room never goes below it; the target itself may go up to the Curve Stop Margin below it while paused.</p>
         <div class="homey-form-row">
           <div class="homey-form-col">
             <label class="homey-form-label" for="price_shift_coast_step_c">Largest pause step (°C)</label>
