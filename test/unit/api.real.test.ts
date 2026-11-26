@@ -116,6 +116,49 @@ describe('api.js — real module tests using __test helpers', () => {
     expect(res.result).toEqual(fakeResult);
   });
 
+  test('getRunHourlyOptimizer lets one run through at a time; an overlapping call shares it', async () => {
+    const fakeResult = { action: 'no_change', fromTemp: 20, toTemp: 20, reason: 'Hold', priceData: { current: 0.5, average: 0.6 } };
+    let release: (v: unknown) => void = () => undefined;
+    const gate = new Promise(resolve => { release = resolve; });
+    const optimizerMock = {
+      runOptimization: jest.fn().mockImplementation(async () => { await gate; return fakeResult; }),
+      setTemperatureConstraints: jest.fn(),
+      setZone2TemperatureConstraints: jest.fn(),
+      setTankTemperatureConstraints: jest.fn(),
+      setThermalModel: jest.fn(),
+      setCOPSettings: jest.fn(),
+      setPriceThresholds: jest.fn(),
+      setConstraintSettings: jest.fn(),
+      setCurveGateOffset: jest.fn(),
+      refreshOccupancyFromSettings: jest.fn(),
+      thermalModel: { K: 0.5 },
+      thermalModelService: { getMemoryUsage: jest.fn().mockReturnValue({}) },
+      getSavingsService: jest.fn().mockReturnValue({
+        getEnhancedSavingsCalculator: jest.fn().mockReturnValue({
+          calculateEnhancedDailySavings: jest.fn().mockReturnValue({ dailySavings: 0 })
+        })
+      })
+    };
+    apiModule.__test.setServices({
+      melCloud: { getDevices: jest.fn().mockResolvedValue([]) },
+      tibber: { getPrices: jest.fn().mockResolvedValue({ prices: [] }) },
+      optimizer: optimizerMock,
+      weather: {}
+    });
+
+    const first = apiModule.getRunHourlyOptimizer({ homey });
+    const second = apiModule.getRunHourlyOptimizer({ homey });
+    await new Promise(r => setTimeout(r, 10));
+    release(undefined);
+    const [a, b] = await Promise.all([first, second]);
+    expect(optimizerMock.runOptimization).toHaveBeenCalledTimes(1);
+    expect(b).toBe(a);
+
+    // Once it is done, the next call runs again.
+    await apiModule.getRunHourlyOptimizer({ homey });
+    expect(optimizerMock.runOptimization).toHaveBeenCalledTimes(2);
+  });
+
   test('getRunWeeklyCalibration returns not-enough-data when historicalData is small, and runs calibration when enough', async () => {
     const melCloudMock = { getDevices: jest.fn().mockResolvedValue([]) };
     const tibberMock = { getPrices: jest.fn().mockResolvedValue({ prices: [] }) };

@@ -519,6 +519,509 @@ async function syncDevicesWithOptimizationResult(homey: any, result: AugmentedOp
   }
 }
 
+/**
+ * One hourly optimizer run. Called only through getRunHourlyOptimizer, which lets one run at a
+ * time through: the hourly job, a manual trigger, a settings change and the coast guard on the
+ * 5-minute poll can otherwise overlap and write setpoints twice.
+ */
+async function runHourlyOptimizerOnce({ homey }: ApiHandlerContext): Promise<any> {
+  try {
+    console.log('API method getRunHourlyOptimizer called');
+    homey.app.log('API method getRunHourlyOptimizer called');
+
+    // Initialize services if needed
+    try {
+      await initializeServices(homey);
+
+      // Update optimizer with the latest settings
+      await refreshOptimizerSettings(homey);
+    } catch (initErr: any) {
+      return {
+        success: false,
+        error: `Failed to initialize services: ${initErr.message} `,
+        needsConfiguration: true
+      };
+    }
+
+    // Run hourly optimization
+    const activeOptimizer = requireOptimizer();
+    const melCloudService = requireMelCloud();
+    const enhancedCalculator = activeOptimizer.getSavingsService().getEnhancedSavingsCalculator();
+    const baselineComparisonEnabled = homey.settings.get('enable_baseline_comparison') !== false;
+    homey.app.log('Starting hourly optimization');
+    homey.app.log('===== HOURLY OPTIMIZATION STARTED =====');
+
+    try {
+      // Run the enhanced optimization with real API data
+      const result = await activeOptimizer.runOptimization() as AugmentedOptimizationResult;
+
+      // Measured savings: record this hour's price, then compare what the pump actually paid
+      // (run-weighted) against the day's average price. This replaces the modelled baseline as
+      // the displayed figure; see src/util/run-price-ledger.ts for why.
+      let measuredSavings: RunPriceSavings | null = null;
+      // Yesterday's full day, so its last hour (whose polls arrive after the last run of the
+      // day) is counted once the day is over.
+      let measuredYesterday: RunPriceSavings | null = null;
+      try {
+        const nowMs = Date.now();
+        const currentPrice = Number(result.priceData?.current);
+        // A normal heat pump holds the middle of the user's own comfort band.
+        const band = result.comfortBand;
+        const baselineC = band && Number.isFinite(band.minTemp) && Number.isFinite(band.maxTemp)
+          ? (band.minTemp + band.maxTemp) / 2
+          : null;
+        if (Number.isFinite(currentPrice)) {
+          const comfortMinC = band && Number.isFinite(band.minTemp) ? band.minTemp : null;
+          // What the app did with zone 1 this hour (normal, coast, preheat, boost), for the journal.
+          const hourMode = typeof activeOptimizer.getHourMode === 'function' ? activeOptimizer.getHourMode() : null;
+          recordHourPrice(homey.settings, nowMs, currentPrice, baselineC, comfortMinC, hourMode);
+        }
+        const dayStartMs = localDayStartMs(nowMs, getLocalOffsetHours(homey), false);
+        const ledger = readRunPriceLedger(homey.settings);
+        const dailyEnergy = Number(result.energyMetrics?.dailyEnergyConsumption);
+        const dailyHeating = Number(result.energyMetrics?.dailyHeatingConsumption);
+        // The user's per-kWh grid fee: cancels when the same kWh is retimed, counts in full for
+        // every kWh a normal pump would have bought and this one did not.
+        // With ENTSO-E prices and the consumer markup on, the recorded prices already contain the
+        // markup's grid fee; gridFeeOnTopOfPrices then returns 0 so it is not counted twice.
+        const gridFee = gridFeeOnTopOfPrices(homey.settings);
+        measuredSavings = computeRunPriceSavings(ledger, dayStartMs, nowMs + 1, dailyEnergy, dailyHeating, gridFee);
+        measuredYesterday = computeRunPriceSavings(ledger, dayStartMs - 24 * 3600000, dayStartMs, dailyEnergy, dailyHeating, gridFee);
+        // The app's own record of yesterday, once (the ledger keeps only 48 h).
+        try {
+          const yesterdayStartMs = dayStartMs - 24 * 3600000;
+          const date = localDateString(yesterdayStartMs + 12 * 3600000, getLocalOffsetHours(homey), false);
+          const record = buildDailyRecord(ledger, yesterdayStartMs, date, measuredYesterday);
+          if (record && appendDailyRecord(homey.settings, record)) {
+            homey.app.log('Heating journal: recorded ' + date, {
+              energyKWh: record.energyKWh, cost: record.cost, paidPrice: record.paidPrice,
+              averagePrice: record.averagePrice, hoursWithMode: record.hoursWithMode
+            });
+          }
+        } catch (journalErr: any) {
+          homey.app.error('Heating journal failed:', journalErr?.message || String(journalErr));
+        }
+        if (measuredSavings) {
+          homey.app.log('Measured savings vs a normal heat pump at the comfort-band midpoint', {
+            hoursUsed: measuredSavings.hoursUsed,
+            baselineC,
+            averagePrice: measuredSavings.averagePrice.toFixed(4),
+            normalPumpHeatingPrice: measuredSavings.normalPumpHeatingPrice.toFixed(4),
+            paidPrice: measuredSavings.paidPrice.toFixed(4),
+            gridFee: measuredSavings.perKwhAdder,
+            energyKWh: measuredSavings.energyKWh.toFixed(2),
+            baselineEnergyKWh: measuredSavings.baselineEnergyKWh.toFixed(2),
+            energyRatio: measuredSavings.energyRatio.toFixed(3),
+            timingSavings: measuredSavings.timingSavings.toFixed(2),
+            energySavings: measuredSavings.energySavings.toFixed(2),
+            savings: measuredSavings.savings.toFixed(2)
+          });
+        }
+      } catch (ledgerErr: any) {
+        homey.app.error('Failed to compute measured savings:', ledgerErr?.message || String(ledgerErr));
+      }
+
+      // Calculate enhanced savings with baseline comparison early for timeline (using result.savings)
+      let enhancedSavingsData = null;
+      try {
+        if (baselineComparisonEnabled && enhancedCalculator?.hasBaselineCapability()) {
+          // Use result.savings for early calculation
+          const initialSavings = (typeof result.savings === 'number' && !Number.isNaN(result.savings)) ? result.savings : 0;
+
+          // Get actual consumption for baseline calculation
+          const actualConsumptionKWh = result.energyMetrics?.dailyEnergyConsumption || 1.0;
+          
+          // Calculate actual cost from consumption and current price (not from savings)
+          let actualCost = 0;
+          const currentPrice = result.priceData?.current;
+          if (typeof currentPrice === 'number' && currentPrice > 0) {
+            // Estimate cost from consumption * current price
+            actualCost = actualConsumptionKWh * currentPrice;
+          } else {
+            // Fallback: use a conservative estimate (1 currency unit per kWh)
+            actualCost = actualConsumptionKWh * 1.0;
+          }
+
+          // Get historical optimizations for enhanced calculation
+          const today = new Date().toISOString().split('T')[0];
+          const optimizationHistory = homey.settings.get('optimization_history') || [];
+          const todayOptimizations = optimizationHistory.filter((opt: any) =>
+            opt.timestamp && opt.timestamp.startsWith(today)
+          );
+
+          enhancedSavingsData = await activeOptimizer.getSavingsService().calculateEnhancedDailySavingsWithBaseline(
+            initialSavings,
+            todayOptimizations,
+            actualConsumptionKWh,
+            actualCost,
+            true
+          );
+
+          homey.app.log('Enhanced savings with baseline calculated (early):', {
+            standardSavings: enhancedSavingsData.dailySavings.toFixed(2),
+            baselineSavings: enhancedSavingsData.baselineComparison?.baselineSavings.toFixed(2) || 'n/a',
+            baselinePercentage: enhancedSavingsData.baselineComparison?.baselinePercentage.toFixed(1) || 'n/a',
+            confidence: enhancedSavingsData.baselineComparison?.confidenceLevel.toFixed(2) || 'n/a'
+          });
+        }
+      } catch (enhancedErr: any) {
+        homey.app.error('Error calculating enhanced savings with baseline (early):', enhancedErr.message || String(enhancedErr));
+      }
+
+      // ============================================================
+      // SINGLE SOURCE OF TRUTH: Calculate finalDailySavings ONCE
+      // This value is used for BOTH timeline and widget display
+      // ============================================================
+      // Measured savings only. The baseline comparison (vs a modelled 21 °C heat pump) and the
+      // hourly-estimate projection are both models of a house we have not measured; until the
+      // ledger has data for today the honest figure is zero, not a guess.
+      const finalDailySavings: number = measuredSavings ? measuredSavings.savings : 0;
+
+      // Forced hot water is the optimizer's job alone (low tank only, see optimizer.ts). This
+      // used to force a reheat on every heat_now and switch forced off on every delay. Live
+      // 2026-10-29: a reheat about 20 min after most heat_now runs, at 5 SEK/kWh with the tank
+      // at 50.5 °C, and a forced run the user starts would be cancelled by the next delay.
+
+      // Log the enhanced optimization result
+      homey.app.log('Enhanced optimization result:', JSON.stringify(result, null, 2));
+
+      // Log to timeline (using app.log for now)
+      if (result.action === 'temperature_adjusted') {
+        homey.app.log(`🔄 TIMELINE: Enhanced optimization adjusted Zone1 temperature from ${result.fromTemp}°C to ${result.toTemp}°C`);
+      } else {
+        homey.app.log(`🔄 TIMELINE: Enhanced optimization - no temperature change needed(${result.reason})`);
+      }
+
+      // Log energy data if available
+      if (result.energyMetrics) {
+        const metrics = result.energyMetrics;
+        const heatingCop = Number.isFinite(metrics.realHeatingCOP) ? metrics.realHeatingCOP.toFixed(2) : 'n/a';
+        const hotWaterCop = Number.isFinite(metrics.realHotWaterCOP) ? metrics.realHotWaterCOP.toFixed(2) : 'n/a';
+        const consumption = Number.isFinite(metrics.dailyEnergyConsumption) ? metrics.dailyEnergyConsumption.toFixed(2) : 'n/a';
+        homey.app.log(`📊 Energy Metrics: daily = ${consumption} kWh, heatingCOP = ${heatingCop}, hotWaterCOP = ${hotWaterCop} `);
+      }
+
+      // Log price data
+      if (result.priceData) {
+        const hasNext = (typeof result.priceData.nextHour === 'number' && Number.isFinite(result.priceData.nextHour));
+        const nextHourText = hasNext ? `${result.priceData.nextHour} kr / kWh` : 'n/a';
+        homey.app.log(`💰 Price Data: Current: ${result.priceData.current} kr / kWh, Next Hour: ${nextHourText} `);
+      }
+
+      // Send to timeline using our standardized TimelineHelperWrapper
+      try {
+        // Create a timeline helper wrapper instance
+        const timelineHelper = new TimelineHelperWrapper(homey as any);
+
+        // Prepare additional data for the optimization timeline entry
+        const additionalData: Record<string, unknown> = {
+          fromTemp: result.fromTemp,
+          toTemp: result.toTemp,
+          targetTemp: result.toTemp,           // For timeline compatibility
+          targetOriginal: result.fromTemp,     // For timeline compatibility
+          action: result.action
+        };
+
+        // Add hot water tank data if available in the optimization result
+        if (result.tankData) {
+          // Use the rounded API value for timeline display (whole degrees only)
+          additionalData.tankTemp = result.tankData.toTemp;
+          additionalData.tankOriginal = result.tankData.fromTemp;
+        }
+
+        // Add Zone2 data if available in the optimization result
+        if (result.zone2Data) {
+          additionalData.zone2Temp = result.zone2Data.toTemp;
+          additionalData.zone2Original = result.zone2Data.fromTemp;
+        }
+
+        // Prepare details for the timeline entry
+        const details: Record<string, unknown> = {};
+
+        // Add reason if available
+        if (result.reason) {
+          // Extract first part of reason (before any parentheses or periods)
+          details.reason = result.reason.split(/[(.]/)[0].trim();
+        }
+
+        // Add price context from optimization price data
+        const currentPrice = result.priceData?.current;
+        const avgPrice = result.priceData?.average;
+        if (currentPrice && avgPrice) {
+          const priceRatio = currentPrice / avgPrice;
+          let priceContext = '';
+          if (priceRatio > 1.5) priceContext = 'Very high';
+          else if (priceRatio > 1.2) priceContext = 'High';
+          else if (priceRatio < 0.8) priceContext = 'Low';
+          else if (priceRatio < 0.5) priceContext = 'Very low';
+          else priceContext = 'Average';
+
+          details.price = priceContext;
+          additionalData.priceData = {
+            current: currentPrice,
+            average: avgPrice,
+            min: result.priceData.min,
+            max: result.priceData.max
+          };
+        }
+
+        // Add weather data if available
+        if (result.weather) {
+          if (result.weather.current) {
+            const currentWeather = result.weather.current;
+            const temperature = currentWeather.temperature !== undefined ? `${currentWeather.temperature}°C` : 'n/a';
+            const symbol = (currentWeather as Record<string, unknown>).symbol ?? '';
+            details.weather = `${temperature}, ${symbol} `;
+          }
+          additionalData.weather = result.weather;
+        }
+
+        // Add Zone2 optimization info if data exists
+        const zone2Payload = result.zone2Data;
+        if (zone2Payload && typeof zone2Payload === 'object') {
+          const zone2Target = (zone2Payload as any).toTemp ?? (zone2Payload as any).targetTemp;
+          const zone2Original = (zone2Payload as any).fromTemp ?? (zone2Payload as any).targetOriginal;
+          if (zone2Target !== undefined && zone2Original !== undefined) {
+            additionalData.zone2Temp = zone2Target;
+            additionalData.zone2Original = zone2Original;
+          }
+        }
+
+        // Add tank optimization info if data exists
+        const tankPayload = result.tankData;
+        if (tankPayload && typeof tankPayload === 'object') {
+          const tankTarget = (tankPayload as any).toTemp ?? (tankPayload as any).targetTemp;
+          const tankOriginal = (tankPayload as any).fromTemp ?? (tankPayload as any).targetOriginal;
+          if (tankTarget !== undefined && tankOriginal !== undefined) {
+            additionalData.tankTemp = tankTarget;
+            additionalData.tankOriginal = tankOriginal;
+          }
+        }
+
+        // Use the single source of truth for daily savings (calculated earlier)
+        additionalData.dailySavings = finalDailySavings;
+
+        // Attach baseline metadata for reference (without re-calculating)
+        if (enhancedSavingsData?.baselineComparison) {
+          additionalData.baselineSavings = enhancedSavingsData.baselineComparison.baselineSavings;
+          additionalData.baselinePercentage = enhancedSavingsData.baselineComparison.baselinePercentage;
+          additionalData.enhancedSavings = enhancedSavingsData;
+        }
+
+        try {
+          const currencyCode = CurrencyDetector.getCurrencyWithFallback(homey as any);
+          homey.app.log(`Daily savings (single source): ${finalDailySavings.toFixed(2)} ${currencyCode}/day`);
+        } catch (_: any) {
+          homey.app.log(`Daily savings (single source): ${finalDailySavings.toFixed(2)} /day`);
+        }
+
+        // Create the timeline entry using our standardized helper
+        await timelineHelper.addTimelineEntry(
+          TimelineEventType.HOURLY_OPTIMIZATION_RESULT,
+          details,
+          false, // Don't create notification by default
+          additionalData
+        );
+
+        homey.app.log('Timeline entry created using TimelineHelperWrapper');
+      } catch (timelineErr: any) {
+        homey.app.log('Timeline logging failed:', timelineErr.message);
+      }
+
+      await syncDevicesWithOptimizationResult(homey, result);
+
+      homey.app.log('===== HOURLY OPTIMIZATION COMPLETED SUCCESSFULLY =====');
+
+      // Persist savings history for settings summary (mirror app.ts addSavings)
+      let computedSavings = (typeof result.savings === 'number' && !Number.isNaN(result.savings))
+        ? result.savings
+        : 0;
+
+      try {
+        if (!(typeof result.savings === 'number' && !Number.isNaN(result.savings))) {
+          try {
+            const p = result.priceData?.current || 0;
+            const metrics = result.energyMetrics;
+            const savingsService = activeOptimizer.getSavingsService();
+
+            if (result.fromTemp !== undefined && result.toTemp !== undefined) {
+              computedSavings += await savingsService.calculateRealHourlySavings(result.fromTemp, result.toTemp, p, metrics, 'zone1');
+            }
+            if (result.zone2Data && result.zone2Data.fromTemp !== undefined && result.zone2Data.toTemp !== undefined) {
+              computedSavings += await savingsService.calculateRealHourlySavings(result.zone2Data.fromTemp, result.zone2Data.toTemp, p, metrics, 'zone2');
+            }
+            if (result.tankData && result.tankData.fromTemp !== undefined && result.tankData.toTemp !== undefined) {
+              computedSavings += await savingsService.calculateRealHourlySavings(result.tankData.fromTemp, result.tankData.toTemp, p, metrics, 'tank');
+            }
+          } catch (_: any) { }
+        }
+        if (typeof computedSavings === 'number' && !Number.isNaN(computedSavings)) {
+          // Keep both positive and negative savings for proper net accumulation
+          // This fixes the issue where only positive individual savings were being added to daily totals
+          computedSavings = Number((computedSavings || 0).toFixed(4));
+          const toPersist = computedSavings; // Allow negative savings to be accumulated
+
+          // Log for debugging savings accumulation
+          if (computedSavings !== 0) {
+            homey.app.log(`Savings accumulation: ${computedSavings > 0 ? '+' : ''}${computedSavings.toFixed(4)} SEK (individual optimization)`);
+          }
+          const todayStr = localDateString(Date.now(), getLocalOffsetHours(homey), false);
+
+          const hist = homey.settings.get('savings_history') || [];
+          const arr = Array.isArray(hist) ? hist.slice() : [];
+          let todayEntry = arr.find(h => h && h.date === todayStr);
+
+          // Determine currency/decimals for minor units
+          const currencyCode = CurrencyDetector.getCurrencyWithFallback(homey as any);
+          const decimalsMap: Record<string, number> = { JPY: 0, KWD: 3 };
+          const decimals = decimalsMap[String(currencyCode).toUpperCase()] ?? 2;
+          const toMinor = (amt: number): number => Math.round((Number(amt) || 0) * Math.pow(10, decimals));
+
+          if (!todayEntry) {
+            // Create entry in minor-units format
+            todayEntry = { date: todayStr, totalMinor: 0, currency: currencyCode, decimals };
+            arr.push(todayEntry);
+          }
+
+          // If entry already using minor units, keep using that; otherwise fall back to legacy 'total'
+          if (todayEntry.totalMinor !== undefined) {
+            todayEntry.currency = todayEntry.currency || currencyCode;
+            if (todayEntry.decimals === undefined) todayEntry.decimals = decimals;
+            const nextMinor = Number(todayEntry.totalMinor || 0) + toMinor(toPersist);
+            // Store the actual net total (can be negative), but ensure display never shows negative
+            todayEntry.totalMinor = nextMinor;
+          } else {
+            const nextTotal = Number(((Number(todayEntry.total || 0)) + toPersist).toFixed(4));
+            // Store the actual net total (can be negative), but ensure display never shows negative
+            todayEntry.total = nextTotal;
+          }
+          // Keep last 30 days only
+          arr.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+          const trimmed = arr.slice(Math.max(0, arr.length - 30));
+          homey.settings.set('savings_history', trimmed);
+          try {
+            const todayMajor = todayEntry.totalMinor !== undefined
+              ? (todayEntry.totalMinor / Math.pow(10, todayEntry.decimals ?? decimals)).toFixed(4)
+              : Number(todayEntry.total || 0).toFixed(4);
+            homey.app.log(`Updated savings_history: +${toPersist.toFixed(4)} -> today ${todayMajor} (${todayStr}), size=${trimmed.length}`);
+          } catch (_: any) { }
+
+          // Update display_savings_history (read-only estimates for UI)
+          // Uses finalDailySavings (single source of truth) calculated earlier
+          try {
+            // Only measured data is written. Days without ledger data keep no entry rather
+            // than a modelled one; see src/util/run-price-ledger.ts.
+            if (measuredSavings || measuredYesterday) {
+              const displayHistoryRaw = homey.settings.get('display_savings_history') || [];
+              const displayHistory = Array.isArray(displayHistoryRaw) ? displayHistoryRaw.slice() : [];
+              const upsert = (date: string, measured: RunPriceSavings, final: boolean) => {
+                const index = displayHistory.findIndex((item: any) => item && item.date === date);
+                const entry = index >= 0 ? { ...displayHistory[index] } : { date };
+                entry.currency = currencyCode;
+                entry.decimals = decimals;
+                // Signed: a day where the pump ran in dearer-than-average hours is a loss.
+                entry.valueMajor = measured.savings;
+                entry.baselineMinor = toMinor(Math.max(0, measured.baselineCost));
+                entry.optimizedMinor = toMinor(Math.max(0, measured.actualCost));
+                entry.schemaVersion = SAVINGS_ENTRY_SCHEMA_VERSION;
+                entry.final = final;
+                const seasonModeValue = result.energyMetrics?.seasonalMode;
+                // Today follows the current season; a finalised day keeps the one it had.
+                if (seasonModeValue && (!final || !entry.seasonMode)) entry.seasonMode = seasonModeValue;
+                entry.updatedAt = new Date().toISOString();
+                if (index >= 0) displayHistory[index] = entry; else displayHistory.push(entry);
+                homey.app.log(`Updated display_savings_history (measured${final ? ', final' : ''}): baseline=${measured.baselineCost.toFixed(2)}, optimized=${measured.actualCost.toFixed(2)}, saving=${measured.savings.toFixed(2)} (${date})`);
+              };
+
+              if (measuredSavings) upsert(todayStr, measuredSavings, false);
+
+              // Finalise yesterday once, after midnight, with every hour of the day included.
+              const yesterdayStr = new Date(Date.parse(`${todayStr}T00:00:00Z`) - 24 * 3600000).toISOString().slice(0, 10);
+              const yesterdayEntry = displayHistory.find((item: any) => item && item.date === yesterdayStr);
+              if (measuredYesterday && yesterdayEntry?.final !== true) {
+                upsert(yesterdayStr, measuredYesterday, true);
+              }
+
+              displayHistory.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+              homey.settings.set('display_savings_history', displayHistory.slice(Math.max(0, displayHistory.length - 30)));
+            }
+          } catch (displayErr: any) {
+            homey.app.error('Failed to update display_savings_history:', displayErr && displayErr.message ? displayErr.message : String(displayErr));
+          }
+        } else {
+          homey.app.log('No numeric savings value to persist for this optimization run.');
+        }
+      } catch (persistErr: any) {
+        homey.app.error('Failed to persist savings_history:', persistErr && persistErr.message ? persistErr.message : String(persistErr));
+      }
+
+      // Prepare additional helper fields for the app layer (priceNow, savings, hourly baseline)
+      let hourlyBaselineKWh: number | null = null;
+      const dailyConsumption = result.energyMetrics?.dailyEnergyConsumption;
+      if (typeof dailyConsumption === 'number' && Number.isFinite(dailyConsumption) && dailyConsumption > 0) {
+        hourlyBaselineKWh = dailyConsumption / 24;
+      }
+
+      // Only record entries with valid price data — failed price fetches
+      // (priceNow: 0, action: no_change) pollute the history buffer and
+      // displace real optimization data used by model confidence calculations.
+      const hasPriceData = result.priceDataUnavailable !== true
+        && typeof result.priceData?.current === 'number'
+        && Number.isFinite(result.priceData.current);
+      if (hasPriceData) {
+        recordOptimizationEntry(homey, result, computedSavings);
+      } else {
+        homey.app.log('Skipping optimization history entry: no valid price data');
+      }
+
+      return {
+        success: true,
+        message: 'Hourly optimization completed',
+        data: {
+          // Use the enhanced optimization result structure
+          action: result.action,
+          fromTemp: result.fromTemp,
+          toTemp: result.toTemp,
+          targetTemp: result.toTemp,  // Added for driver logging compatibility
+          reason: result.reason,
+          priceData: result.priceData,
+          // Added for compatibility with app.ts accounting logic
+          priceNow: result && result.priceData ? result.priceData.current : undefined,
+          savings: (typeof computedSavings === 'number' && !Number.isNaN(computedSavings)) ? computedSavings : (result.savings || 0),
+          hourlyBaselineKWh: hourlyBaselineKWh,
+          timestamp: new Date().toISOString(),
+          // Enhanced savings with baseline comparison
+          enhancedSavings: enhancedSavingsData
+        },
+        result
+      };
+    } catch (optimizeErr: any) {
+      homey.app.error('Hourly optimization error', optimizeErr);
+
+      // Log notification
+      homey.app.error(`NOTIFICATION: HourlyOptimizer error: ${optimizeErr.message}`);
+
+      // Try to send notification if the method exists
+      try {
+        if (typeof homey.notifications === 'object' && typeof homey.notifications.createNotification === 'function') {
+          const notify = homey.notifications.createNotification.bind(homey.notifications);
+          await notify({ excerpt: `HourlyOptimizer error: ${optimizeErr.message}` });
+        }
+      } catch (notifyErr: any) {
+        homey.app.error('Notification system not available:', notifyErr.message);
+      }
+
+      homey.app.error('===== HOURLY OPTIMIZATION FAILED =====');
+      throw optimizeErr; // Re-throw to be caught by the outer try-catch
+    }
+  } catch (err: any) {
+    console.error('Error in getRunHourlyOptimizer:', err);
+    return { success: false, error: err.message };
+  }
+}
+
+let hourlyRunInFlight: Promise<any> | null = null;
+
 const apiHandlers: ApiHandlers = {
   // API endpoints for hot water functionality
   postHotWaterResetPatterns: async ({ homey }: ApiHandlerContext): Promise<HotWaterResponse> => {
@@ -859,499 +1362,17 @@ const apiHandlers: ApiHandlers = {
     }
   },
 
-  getRunHourlyOptimizer: async ({ homey }: ApiHandlerContext) => {
+  getRunHourlyOptimizer: async (context: ApiHandlerContext) => {
+    if (hourlyRunInFlight) {
+      context.homey.app.log('Hourly optimizer already running; waiting for that run instead of starting another');
+      return hourlyRunInFlight;
+    }
+    const run = runHourlyOptimizerOnce(context);
+    hourlyRunInFlight = run;
     try {
-      console.log('API method getRunHourlyOptimizer called');
-      homey.app.log('API method getRunHourlyOptimizer called');
-
-      // Initialize services if needed
-      try {
-        await initializeServices(homey);
-
-        // Update optimizer with the latest settings
-        await refreshOptimizerSettings(homey);
-      } catch (initErr: any) {
-        return {
-          success: false,
-          error: `Failed to initialize services: ${initErr.message} `,
-          needsConfiguration: true
-        };
-      }
-
-      // Run hourly optimization
-      const activeOptimizer = requireOptimizer();
-      const melCloudService = requireMelCloud();
-      const enhancedCalculator = activeOptimizer.getSavingsService().getEnhancedSavingsCalculator();
-      const baselineComparisonEnabled = homey.settings.get('enable_baseline_comparison') !== false;
-      homey.app.log('Starting hourly optimization');
-      homey.app.log('===== HOURLY OPTIMIZATION STARTED =====');
-
-      try {
-        // Run the enhanced optimization with real API data
-        const result = await activeOptimizer.runOptimization() as AugmentedOptimizationResult;
-
-        // Measured savings: record this hour's price, then compare what the pump actually paid
-        // (run-weighted) against the day's average price. This replaces the modelled baseline as
-        // the displayed figure; see src/util/run-price-ledger.ts for why.
-        let measuredSavings: RunPriceSavings | null = null;
-        // Yesterday's full day, so its last hour (whose polls arrive after the last run of the
-        // day) is counted once the day is over.
-        let measuredYesterday: RunPriceSavings | null = null;
-        try {
-          const nowMs = Date.now();
-          const currentPrice = Number(result.priceData?.current);
-          // A normal heat pump holds the middle of the user's own comfort band.
-          const band = result.comfortBand;
-          const baselineC = band && Number.isFinite(band.minTemp) && Number.isFinite(band.maxTemp)
-            ? (band.minTemp + band.maxTemp) / 2
-            : null;
-          if (Number.isFinite(currentPrice)) {
-            const comfortMinC = band && Number.isFinite(band.minTemp) ? band.minTemp : null;
-            // What the app did with zone 1 this hour (normal, coast, preheat, boost), for the journal.
-            const hourMode = typeof activeOptimizer.getHourMode === 'function' ? activeOptimizer.getHourMode() : null;
-            recordHourPrice(homey.settings, nowMs, currentPrice, baselineC, comfortMinC, hourMode);
-          }
-          const dayStartMs = localDayStartMs(nowMs, getLocalOffsetHours(homey), false);
-          const ledger = readRunPriceLedger(homey.settings);
-          const dailyEnergy = Number(result.energyMetrics?.dailyEnergyConsumption);
-          const dailyHeating = Number(result.energyMetrics?.dailyHeatingConsumption);
-          // The user's per-kWh grid fee: cancels when the same kWh is retimed, counts in full for
-          // every kWh a normal pump would have bought and this one did not.
-          // With ENTSO-E prices and the consumer markup on, the recorded prices already contain the
-          // markup's grid fee; gridFeeOnTopOfPrices then returns 0 so it is not counted twice.
-          const gridFee = gridFeeOnTopOfPrices(homey.settings);
-          measuredSavings = computeRunPriceSavings(ledger, dayStartMs, nowMs + 1, dailyEnergy, dailyHeating, gridFee);
-          measuredYesterday = computeRunPriceSavings(ledger, dayStartMs - 24 * 3600000, dayStartMs, dailyEnergy, dailyHeating, gridFee);
-          // The app's own record of yesterday, once (the ledger keeps only 48 h).
-          try {
-            const yesterdayStartMs = dayStartMs - 24 * 3600000;
-            const date = localDateString(yesterdayStartMs + 12 * 3600000, getLocalOffsetHours(homey), false);
-            const record = buildDailyRecord(ledger, yesterdayStartMs, date, measuredYesterday);
-            if (record && appendDailyRecord(homey.settings, record)) {
-              homey.app.log('Heating journal: recorded ' + date, {
-                energyKWh: record.energyKWh, cost: record.cost, paidPrice: record.paidPrice,
-                averagePrice: record.averagePrice, hoursWithMode: record.hoursWithMode
-              });
-            }
-          } catch (journalErr: any) {
-            homey.app.error('Heating journal failed:', journalErr?.message || String(journalErr));
-          }
-          if (measuredSavings) {
-            homey.app.log('Measured savings vs a normal heat pump at the comfort-band midpoint', {
-              hoursUsed: measuredSavings.hoursUsed,
-              baselineC,
-              averagePrice: measuredSavings.averagePrice.toFixed(4),
-              normalPumpHeatingPrice: measuredSavings.normalPumpHeatingPrice.toFixed(4),
-              paidPrice: measuredSavings.paidPrice.toFixed(4),
-              gridFee: measuredSavings.perKwhAdder,
-              energyKWh: measuredSavings.energyKWh.toFixed(2),
-              baselineEnergyKWh: measuredSavings.baselineEnergyKWh.toFixed(2),
-              energyRatio: measuredSavings.energyRatio.toFixed(3),
-              timingSavings: measuredSavings.timingSavings.toFixed(2),
-              energySavings: measuredSavings.energySavings.toFixed(2),
-              savings: measuredSavings.savings.toFixed(2)
-            });
-          }
-        } catch (ledgerErr: any) {
-          homey.app.error('Failed to compute measured savings:', ledgerErr?.message || String(ledgerErr));
-        }
-
-        // Calculate enhanced savings with baseline comparison early for timeline (using result.savings)
-        let enhancedSavingsData = null;
-        try {
-          if (baselineComparisonEnabled && enhancedCalculator?.hasBaselineCapability()) {
-            // Use result.savings for early calculation
-            const initialSavings = (typeof result.savings === 'number' && !Number.isNaN(result.savings)) ? result.savings : 0;
-
-            // Get actual consumption for baseline calculation
-            const actualConsumptionKWh = result.energyMetrics?.dailyEnergyConsumption || 1.0;
-            
-            // Calculate actual cost from consumption and current price (not from savings)
-            let actualCost = 0;
-            const currentPrice = result.priceData?.current;
-            if (typeof currentPrice === 'number' && currentPrice > 0) {
-              // Estimate cost from consumption * current price
-              actualCost = actualConsumptionKWh * currentPrice;
-            } else {
-              // Fallback: use a conservative estimate (1 currency unit per kWh)
-              actualCost = actualConsumptionKWh * 1.0;
-            }
-
-            // Get historical optimizations for enhanced calculation
-            const today = new Date().toISOString().split('T')[0];
-            const optimizationHistory = homey.settings.get('optimization_history') || [];
-            const todayOptimizations = optimizationHistory.filter((opt: any) =>
-              opt.timestamp && opt.timestamp.startsWith(today)
-            );
-
-            enhancedSavingsData = await activeOptimizer.getSavingsService().calculateEnhancedDailySavingsWithBaseline(
-              initialSavings,
-              todayOptimizations,
-              actualConsumptionKWh,
-              actualCost,
-              true
-            );
-
-            homey.app.log('Enhanced savings with baseline calculated (early):', {
-              standardSavings: enhancedSavingsData.dailySavings.toFixed(2),
-              baselineSavings: enhancedSavingsData.baselineComparison?.baselineSavings.toFixed(2) || 'n/a',
-              baselinePercentage: enhancedSavingsData.baselineComparison?.baselinePercentage.toFixed(1) || 'n/a',
-              confidence: enhancedSavingsData.baselineComparison?.confidenceLevel.toFixed(2) || 'n/a'
-            });
-          }
-        } catch (enhancedErr: any) {
-          homey.app.error('Error calculating enhanced savings with baseline (early):', enhancedErr.message || String(enhancedErr));
-        }
-
-        // ============================================================
-        // SINGLE SOURCE OF TRUTH: Calculate finalDailySavings ONCE
-        // This value is used for BOTH timeline and widget display
-        // ============================================================
-        // Measured savings only. The baseline comparison (vs a modelled 21 °C heat pump) and the
-        // hourly-estimate projection are both models of a house we have not measured; until the
-        // ledger has data for today the honest figure is zero, not a guess.
-        const finalDailySavings: number = measuredSavings ? measuredSavings.savings : 0;
-
-        // Forced hot water is the optimizer's job alone (low tank only, see optimizer.ts). This
-        // used to force a reheat on every heat_now and switch forced off on every delay. Live
-        // 2026-10-29: a reheat about 20 min after most heat_now runs, at 5 SEK/kWh with the tank
-        // at 50.5 °C, and a forced run the user starts would be cancelled by the next delay.
-
-        // Log the enhanced optimization result
-        homey.app.log('Enhanced optimization result:', JSON.stringify(result, null, 2));
-
-        // Log to timeline (using app.log for now)
-        if (result.action === 'temperature_adjusted') {
-          homey.app.log(`🔄 TIMELINE: Enhanced optimization adjusted Zone1 temperature from ${result.fromTemp}°C to ${result.toTemp}°C`);
-        } else {
-          homey.app.log(`🔄 TIMELINE: Enhanced optimization - no temperature change needed(${result.reason})`);
-        }
-
-        // Log energy data if available
-        if (result.energyMetrics) {
-          const metrics = result.energyMetrics;
-          const heatingCop = Number.isFinite(metrics.realHeatingCOP) ? metrics.realHeatingCOP.toFixed(2) : 'n/a';
-          const hotWaterCop = Number.isFinite(metrics.realHotWaterCOP) ? metrics.realHotWaterCOP.toFixed(2) : 'n/a';
-          const consumption = Number.isFinite(metrics.dailyEnergyConsumption) ? metrics.dailyEnergyConsumption.toFixed(2) : 'n/a';
-          homey.app.log(`📊 Energy Metrics: daily = ${consumption} kWh, heatingCOP = ${heatingCop}, hotWaterCOP = ${hotWaterCop} `);
-        }
-
-        // Log price data
-        if (result.priceData) {
-          const hasNext = (typeof result.priceData.nextHour === 'number' && Number.isFinite(result.priceData.nextHour));
-          const nextHourText = hasNext ? `${result.priceData.nextHour} kr / kWh` : 'n/a';
-          homey.app.log(`💰 Price Data: Current: ${result.priceData.current} kr / kWh, Next Hour: ${nextHourText} `);
-        }
-
-        // Send to timeline using our standardized TimelineHelperWrapper
-        try {
-          // Create a timeline helper wrapper instance
-          const timelineHelper = new TimelineHelperWrapper(homey as any);
-
-          // Prepare additional data for the optimization timeline entry
-          const additionalData: Record<string, unknown> = {
-            fromTemp: result.fromTemp,
-            toTemp: result.toTemp,
-            targetTemp: result.toTemp,           // For timeline compatibility
-            targetOriginal: result.fromTemp,     // For timeline compatibility
-            action: result.action
-          };
-
-          // Add hot water tank data if available in the optimization result
-          if (result.tankData) {
-            // Use the rounded API value for timeline display (whole degrees only)
-            additionalData.tankTemp = result.tankData.toTemp;
-            additionalData.tankOriginal = result.tankData.fromTemp;
-          }
-
-          // Add Zone2 data if available in the optimization result
-          if (result.zone2Data) {
-            additionalData.zone2Temp = result.zone2Data.toTemp;
-            additionalData.zone2Original = result.zone2Data.fromTemp;
-          }
-
-          // Prepare details for the timeline entry
-          const details: Record<string, unknown> = {};
-
-          // Add reason if available
-          if (result.reason) {
-            // Extract first part of reason (before any parentheses or periods)
-            details.reason = result.reason.split(/[(.]/)[0].trim();
-          }
-
-          // Add price context from optimization price data
-          const currentPrice = result.priceData?.current;
-          const avgPrice = result.priceData?.average;
-          if (currentPrice && avgPrice) {
-            const priceRatio = currentPrice / avgPrice;
-            let priceContext = '';
-            if (priceRatio > 1.5) priceContext = 'Very high';
-            else if (priceRatio > 1.2) priceContext = 'High';
-            else if (priceRatio < 0.8) priceContext = 'Low';
-            else if (priceRatio < 0.5) priceContext = 'Very low';
-            else priceContext = 'Average';
-
-            details.price = priceContext;
-            additionalData.priceData = {
-              current: currentPrice,
-              average: avgPrice,
-              min: result.priceData.min,
-              max: result.priceData.max
-            };
-          }
-
-          // Add weather data if available
-          if (result.weather) {
-            if (result.weather.current) {
-              const currentWeather = result.weather.current;
-              const temperature = currentWeather.temperature !== undefined ? `${currentWeather.temperature}°C` : 'n/a';
-              const symbol = (currentWeather as Record<string, unknown>).symbol ?? '';
-              details.weather = `${temperature}, ${symbol} `;
-            }
-            additionalData.weather = result.weather;
-          }
-
-          // Add Zone2 optimization info if data exists
-          const zone2Payload = result.zone2Data;
-          if (zone2Payload && typeof zone2Payload === 'object') {
-            const zone2Target = (zone2Payload as any).toTemp ?? (zone2Payload as any).targetTemp;
-            const zone2Original = (zone2Payload as any).fromTemp ?? (zone2Payload as any).targetOriginal;
-            if (zone2Target !== undefined && zone2Original !== undefined) {
-              additionalData.zone2Temp = zone2Target;
-              additionalData.zone2Original = zone2Original;
-            }
-          }
-
-          // Add tank optimization info if data exists
-          const tankPayload = result.tankData;
-          if (tankPayload && typeof tankPayload === 'object') {
-            const tankTarget = (tankPayload as any).toTemp ?? (tankPayload as any).targetTemp;
-            const tankOriginal = (tankPayload as any).fromTemp ?? (tankPayload as any).targetOriginal;
-            if (tankTarget !== undefined && tankOriginal !== undefined) {
-              additionalData.tankTemp = tankTarget;
-              additionalData.tankOriginal = tankOriginal;
-            }
-          }
-
-          // Use the single source of truth for daily savings (calculated earlier)
-          additionalData.dailySavings = finalDailySavings;
-
-          // Attach baseline metadata for reference (without re-calculating)
-          if (enhancedSavingsData?.baselineComparison) {
-            additionalData.baselineSavings = enhancedSavingsData.baselineComparison.baselineSavings;
-            additionalData.baselinePercentage = enhancedSavingsData.baselineComparison.baselinePercentage;
-            additionalData.enhancedSavings = enhancedSavingsData;
-          }
-
-          try {
-            const currencyCode = CurrencyDetector.getCurrencyWithFallback(homey as any);
-            homey.app.log(`Daily savings (single source): ${finalDailySavings.toFixed(2)} ${currencyCode}/day`);
-          } catch (_: any) {
-            homey.app.log(`Daily savings (single source): ${finalDailySavings.toFixed(2)} /day`);
-          }
-
-          // Create the timeline entry using our standardized helper
-          await timelineHelper.addTimelineEntry(
-            TimelineEventType.HOURLY_OPTIMIZATION_RESULT,
-            details,
-            false, // Don't create notification by default
-            additionalData
-          );
-
-          homey.app.log('Timeline entry created using TimelineHelperWrapper');
-        } catch (timelineErr: any) {
-          homey.app.log('Timeline logging failed:', timelineErr.message);
-        }
-
-        await syncDevicesWithOptimizationResult(homey, result);
-
-        homey.app.log('===== HOURLY OPTIMIZATION COMPLETED SUCCESSFULLY =====');
-
-        // Persist savings history for settings summary (mirror app.ts addSavings)
-        let computedSavings = (typeof result.savings === 'number' && !Number.isNaN(result.savings))
-          ? result.savings
-          : 0;
-
-        try {
-          if (!(typeof result.savings === 'number' && !Number.isNaN(result.savings))) {
-            try {
-              const p = result.priceData?.current || 0;
-              const metrics = result.energyMetrics;
-              const savingsService = activeOptimizer.getSavingsService();
-
-              if (result.fromTemp !== undefined && result.toTemp !== undefined) {
-                computedSavings += await savingsService.calculateRealHourlySavings(result.fromTemp, result.toTemp, p, metrics, 'zone1');
-              }
-              if (result.zone2Data && result.zone2Data.fromTemp !== undefined && result.zone2Data.toTemp !== undefined) {
-                computedSavings += await savingsService.calculateRealHourlySavings(result.zone2Data.fromTemp, result.zone2Data.toTemp, p, metrics, 'zone2');
-              }
-              if (result.tankData && result.tankData.fromTemp !== undefined && result.tankData.toTemp !== undefined) {
-                computedSavings += await savingsService.calculateRealHourlySavings(result.tankData.fromTemp, result.tankData.toTemp, p, metrics, 'tank');
-              }
-            } catch (_: any) { }
-          }
-          if (typeof computedSavings === 'number' && !Number.isNaN(computedSavings)) {
-            // Keep both positive and negative savings for proper net accumulation
-            // This fixes the issue where only positive individual savings were being added to daily totals
-            computedSavings = Number((computedSavings || 0).toFixed(4));
-            const toPersist = computedSavings; // Allow negative savings to be accumulated
-
-            // Log for debugging savings accumulation
-            if (computedSavings !== 0) {
-              homey.app.log(`Savings accumulation: ${computedSavings > 0 ? '+' : ''}${computedSavings.toFixed(4)} SEK (individual optimization)`);
-            }
-            const todayStr = localDateString(Date.now(), getLocalOffsetHours(homey), false);
-
-            const hist = homey.settings.get('savings_history') || [];
-            const arr = Array.isArray(hist) ? hist.slice() : [];
-            let todayEntry = arr.find(h => h && h.date === todayStr);
-
-            // Determine currency/decimals for minor units
-            const currencyCode = CurrencyDetector.getCurrencyWithFallback(homey as any);
-            const decimalsMap: Record<string, number> = { JPY: 0, KWD: 3 };
-            const decimals = decimalsMap[String(currencyCode).toUpperCase()] ?? 2;
-            const toMinor = (amt: number): number => Math.round((Number(amt) || 0) * Math.pow(10, decimals));
-
-            if (!todayEntry) {
-              // Create entry in minor-units format
-              todayEntry = { date: todayStr, totalMinor: 0, currency: currencyCode, decimals };
-              arr.push(todayEntry);
-            }
-
-            // If entry already using minor units, keep using that; otherwise fall back to legacy 'total'
-            if (todayEntry.totalMinor !== undefined) {
-              todayEntry.currency = todayEntry.currency || currencyCode;
-              if (todayEntry.decimals === undefined) todayEntry.decimals = decimals;
-              const nextMinor = Number(todayEntry.totalMinor || 0) + toMinor(toPersist);
-              // Store the actual net total (can be negative), but ensure display never shows negative
-              todayEntry.totalMinor = nextMinor;
-            } else {
-              const nextTotal = Number(((Number(todayEntry.total || 0)) + toPersist).toFixed(4));
-              // Store the actual net total (can be negative), but ensure display never shows negative
-              todayEntry.total = nextTotal;
-            }
-            // Keep last 30 days only
-            arr.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
-            const trimmed = arr.slice(Math.max(0, arr.length - 30));
-            homey.settings.set('savings_history', trimmed);
-            try {
-              const todayMajor = todayEntry.totalMinor !== undefined
-                ? (todayEntry.totalMinor / Math.pow(10, todayEntry.decimals ?? decimals)).toFixed(4)
-                : Number(todayEntry.total || 0).toFixed(4);
-              homey.app.log(`Updated savings_history: +${toPersist.toFixed(4)} -> today ${todayMajor} (${todayStr}), size=${trimmed.length}`);
-            } catch (_: any) { }
-
-            // Update display_savings_history (read-only estimates for UI)
-            // Uses finalDailySavings (single source of truth) calculated earlier
-            try {
-              // Only measured data is written. Days without ledger data keep no entry rather
-              // than a modelled one; see src/util/run-price-ledger.ts.
-              if (measuredSavings || measuredYesterday) {
-                const displayHistoryRaw = homey.settings.get('display_savings_history') || [];
-                const displayHistory = Array.isArray(displayHistoryRaw) ? displayHistoryRaw.slice() : [];
-                const upsert = (date: string, measured: RunPriceSavings, final: boolean) => {
-                  const index = displayHistory.findIndex((item: any) => item && item.date === date);
-                  const entry = index >= 0 ? { ...displayHistory[index] } : { date };
-                  entry.currency = currencyCode;
-                  entry.decimals = decimals;
-                  // Signed: a day where the pump ran in dearer-than-average hours is a loss.
-                  entry.valueMajor = measured.savings;
-                  entry.baselineMinor = toMinor(Math.max(0, measured.baselineCost));
-                  entry.optimizedMinor = toMinor(Math.max(0, measured.actualCost));
-                  entry.schemaVersion = SAVINGS_ENTRY_SCHEMA_VERSION;
-                  entry.final = final;
-                  const seasonModeValue = result.energyMetrics?.seasonalMode;
-                  // Today follows the current season; a finalised day keeps the one it had.
-                  if (seasonModeValue && (!final || !entry.seasonMode)) entry.seasonMode = seasonModeValue;
-                  entry.updatedAt = new Date().toISOString();
-                  if (index >= 0) displayHistory[index] = entry; else displayHistory.push(entry);
-                  homey.app.log(`Updated display_savings_history (measured${final ? ', final' : ''}): baseline=${measured.baselineCost.toFixed(2)}, optimized=${measured.actualCost.toFixed(2)}, saving=${measured.savings.toFixed(2)} (${date})`);
-                };
-
-                if (measuredSavings) upsert(todayStr, measuredSavings, false);
-
-                // Finalise yesterday once, after midnight, with every hour of the day included.
-                const yesterdayStr = new Date(Date.parse(`${todayStr}T00:00:00Z`) - 24 * 3600000).toISOString().slice(0, 10);
-                const yesterdayEntry = displayHistory.find((item: any) => item && item.date === yesterdayStr);
-                if (measuredYesterday && yesterdayEntry?.final !== true) {
-                  upsert(yesterdayStr, measuredYesterday, true);
-                }
-
-                displayHistory.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
-                homey.settings.set('display_savings_history', displayHistory.slice(Math.max(0, displayHistory.length - 30)));
-              }
-            } catch (displayErr: any) {
-              homey.app.error('Failed to update display_savings_history:', displayErr && displayErr.message ? displayErr.message : String(displayErr));
-            }
-          } else {
-            homey.app.log('No numeric savings value to persist for this optimization run.');
-          }
-        } catch (persistErr: any) {
-          homey.app.error('Failed to persist savings_history:', persistErr && persistErr.message ? persistErr.message : String(persistErr));
-        }
-
-        // Prepare additional helper fields for the app layer (priceNow, savings, hourly baseline)
-        let hourlyBaselineKWh: number | null = null;
-        const dailyConsumption = result.energyMetrics?.dailyEnergyConsumption;
-        if (typeof dailyConsumption === 'number' && Number.isFinite(dailyConsumption) && dailyConsumption > 0) {
-          hourlyBaselineKWh = dailyConsumption / 24;
-        }
-
-        // Only record entries with valid price data — failed price fetches
-        // (priceNow: 0, action: no_change) pollute the history buffer and
-        // displace real optimization data used by model confidence calculations.
-        const hasPriceData = result.priceDataUnavailable !== true
-          && typeof result.priceData?.current === 'number'
-          && Number.isFinite(result.priceData.current);
-        if (hasPriceData) {
-          recordOptimizationEntry(homey, result, computedSavings);
-        } else {
-          homey.app.log('Skipping optimization history entry: no valid price data');
-        }
-
-        return {
-          success: true,
-          message: 'Hourly optimization completed',
-          data: {
-            // Use the enhanced optimization result structure
-            action: result.action,
-            fromTemp: result.fromTemp,
-            toTemp: result.toTemp,
-            targetTemp: result.toTemp,  // Added for driver logging compatibility
-            reason: result.reason,
-            priceData: result.priceData,
-            // Added for compatibility with app.ts accounting logic
-            priceNow: result && result.priceData ? result.priceData.current : undefined,
-            savings: (typeof computedSavings === 'number' && !Number.isNaN(computedSavings)) ? computedSavings : (result.savings || 0),
-            hourlyBaselineKWh: hourlyBaselineKWh,
-            timestamp: new Date().toISOString(),
-            // Enhanced savings with baseline comparison
-            enhancedSavings: enhancedSavingsData
-          },
-          result
-        };
-      } catch (optimizeErr: any) {
-        homey.app.error('Hourly optimization error', optimizeErr);
-
-        // Log notification
-        homey.app.error(`NOTIFICATION: HourlyOptimizer error: ${optimizeErr.message}`);
-
-        // Try to send notification if the method exists
-        try {
-          if (typeof homey.notifications === 'object' && typeof homey.notifications.createNotification === 'function') {
-            const notify = homey.notifications.createNotification.bind(homey.notifications);
-            await notify({ excerpt: `HourlyOptimizer error: ${optimizeErr.message}` });
-          }
-        } catch (notifyErr: any) {
-          homey.app.error('Notification system not available:', notifyErr.message);
-        }
-
-        homey.app.error('===== HOURLY OPTIMIZATION FAILED =====');
-        throw optimizeErr; // Re-throw to be caught by the outer try-catch
-      }
-    } catch (err: any) {
-      console.error('Error in getRunHourlyOptimizer:', err);
-      return { success: false, error: err.message };
+      return await run;
+    } finally {
+      if (hourlyRunInFlight === run) hourlyRunInFlight = null;
     }
   },
 
