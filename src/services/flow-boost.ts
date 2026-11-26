@@ -186,7 +186,8 @@ export function decideFlowBoost(
           return {
             action: 'hold',
             reason: `Preheat window closed, but room ${fmt(roomC)}°C is still ${fmt(deficitC)}°C below the ${fmt(referenceC)}°C target; carrying on as a comfort boost`,
-            state: { ...previous, kind: 'comfort' }
+            // A new segment: the journal records the preheat's end and the comfort boost's start.
+            state: { ...previous, kind: 'comfort', startedAtMs: nowMs }
           };
         }
         const why = !preheat || !preheat.enabled
@@ -213,7 +214,8 @@ export function decideFlowBoost(
         return {
           action: 'hold',
           reason: `Room ${fmt(roomC)}°C has recovered; cheap hour before a price peak (${(preheat as PreheatInput).windowReason}), preheating on toward ${fmt(preheatRefC)}°C`,
-          state: { ...previous, kind: 'preheat' }
+          // A new segment: the preheat's hour limit counts from here, not from the comfort boost's start.
+          state: { ...previous, kind: 'preheat', startedAtMs: nowMs }
         };
       }
       return {

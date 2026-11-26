@@ -286,6 +286,7 @@ describe('decideFlowBoost: preheat', () => {
     const d = decideFlowBoost(pre({ zoneMode: 1, roomC: 19, preheat: shut }), running, settings);
     expect(d.action).toBe('hold');
     expect(d.state.kind).toBe('comfort');
+    expect(d.state.startedAtMs).toBe(T0);
   });
 
   it('turns a comfort boost that has recovered into a preheat inside the window, and exits it otherwise', () => {
@@ -293,6 +294,8 @@ describe('decideFlowBoost: preheat', () => {
     const into = decideFlowBoost(pre({ zoneMode: 1, roomC: 20.5 }), comfort, settings);
     expect(into.action).toBe('hold');
     expect(into.state.kind).toBe('preheat');
+    // The preheat's hour limit counts from the switch, not from the comfort boost's start.
+    expect(into.state.startedAtMs).toBe(T0);
     const out = decideFlowBoost(pre({ zoneMode: 1, roomC: 20.5, preheat: shut }), comfort, settings);
     expect(out.action).toBe('exit');
   });

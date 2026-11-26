@@ -3018,6 +3018,30 @@ export class Optimizer {
       if (decision.action !== 'none' && decision.action !== 'hold') {
         this.logger.log(`Flow boost ${decision.action}: ${reasonText}${costText}`);
       }
+      const previousKind = previous.kind ?? 'comfort';
+      const switchedKind = previous.active && decision.state.active && (decision.state.kind ?? 'comfort') !== previousKind;
+      if (switchedKind) {
+        // A comfort boost carried on as a preheat (or the reverse) without leaving Flow mode: the
+        // journal closes the old kind and opens the new one, so each is judged on its own hours.
+        const roomC = Number.isFinite(Number(inputs.currentTemp)) ? Number(inputs.currentTemp) : null;
+        const price = inputs.priceWindow?.currentPrice ?? null;
+        const targetC = decision.state.flowTargetC ?? previous.flowTargetC ?? null;
+        appendJournalEvent(this.homey.settings, {
+          atMs: nowMs, type: 'boost_end', kind: previousKind, roomC, price, targetC,
+          ...(previous.startedAtMs !== undefined ? {
+            startedAtMs: previous.startedAtMs,
+            startRoomC: previous.bestRoomC,
+            hours: Math.round(((nowMs - previous.startedAtMs) / 3600000) * 100) / 100,
+            ...(cost ? { energyKWh: Math.round(cost.energyKWh * 100) / 100, cost: Math.round(cost.cost * 100) / 100 } : {})
+          } : {}),
+          reason: `Carried on as a ${decision.state.kind ?? 'comfort'} boost: ${decision.reason}`
+        });
+        appendJournalEvent(this.homey.settings, {
+          atMs: nowMs, type: 'boost_start', kind: decision.state.kind ?? 'comfort', roomC, price, targetC,
+          reason: decision.reason
+        });
+        this.logger.log(`Flow boost continues as ${decision.state.kind ?? 'comfort'}: ${reasonText}${costText}`);
+      }
       if (decision.action === 'enter' || decision.action === 'exit' || decision.action === 'release') {
         const ended = decision.action !== 'enter';
         appendJournalEvent(this.homey.settings, {

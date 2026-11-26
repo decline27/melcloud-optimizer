@@ -166,6 +166,30 @@ describe('Optimizer: coasting in Curve mode', () => {
     expect((store.heating_journal_events as any[]).map(e => e.type).sort()).toEqual(['boost_end', 'coast_start']);
   });
 
+  test('a comfort boost that carries on as a preheat is journaled as two boosts, and the preheat clock restarts', async () => {
+    store.price_shift_preheat_enabled = true;
+    store.flow_boost_enabled = true;
+    store.comfort_lower_occupied = 20;
+    store.comfort_upper_occupied = 22;
+    store.flow_boost_state = {
+      active: true, deficitSinceMs: null, startedAtMs: NOW0 - 6 * HOUR, lastWriteAtMs: NOW0 - 2 * HOUR,
+      flowTargetC: 45, bestRoomC: 20.5, lastProgressAtMs: NOW0 - 2 * HOUR, kind: 'comfort'
+    };
+    // Cheap now, a peak three hours ahead.
+    mockTibber.getPrices.mockResolvedValue(prices(Math.floor(NOW0 / HOUR) * HOUR + 3 * HOUR));
+    // Room 20.5 has recovered to within 0.5 °C of the 21 °C band middle.
+    mockMel.getDeviceState.mockResolvedValue(device(20.5, 22, false, 1));
+    const optimizer = new Optimizer(mockMel, mockTibber, 'device-1', 1, createMockLogger() as any, undefined, homey);
+    optimizer.setTemperatureConstraints(20, 22, 1);
+
+    await optimizer.runOptimization();
+    expect(mockMel.setOperationMode).not.toHaveBeenCalled();
+    expect(store.flow_boost_state).toMatchObject({ active: true, kind: 'preheat', startedAtMs: NOW0 });
+    const events = (store.heating_journal_events as any[]).filter(e => e.type.startsWith('boost'));
+    expect(events.map(e => `${e.type}:${e.kind}`)).toEqual(['boost_end:comfort', 'boost_start:preheat']);
+    expect(events[0]).toMatchObject({ startedAtMs: NOW0 - 6 * HOUR, hours: 6 });
+  });
+
   test('does not coast a room below the middle of the comfort range', async () => {
     const peak = Math.floor(NOW0 / HOUR) * HOUR;
     mockTibber.getPrices.mockResolvedValue(prices(peak));
