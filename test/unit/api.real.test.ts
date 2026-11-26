@@ -157,6 +157,19 @@ describe('api.js — real module tests using __test helpers', () => {
     // Once it is done, the next call runs again.
     await apiModule.getRunHourlyOptimizer({ homey });
     expect(optimizerMock.runOptimization).toHaveBeenCalledTimes(2);
+
+    // A run that never settles stops holding the next one back after the limit.
+    optimizerMock.runOptimization.mockImplementation(() => new Promise(() => undefined));
+    const t0 = Date.now();
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(t0);
+    void apiModule.getRunHourlyOptimizer({ homey });
+    await new Promise(r => setTimeout(r, 10));
+    clock.mockReturnValue(t0 + 16 * 60000);
+    optimizerMock.runOptimization.mockResolvedValue(fakeResult);
+    const fresh = await apiModule.getRunHourlyOptimizer({ homey });
+    expect(fresh.success).toBe(true);
+    expect(optimizerMock.runOptimization).toHaveBeenCalledTimes(4);
+    clock.mockRestore();
   });
 
   test('getRunWeeklyCalibration returns not-enough-data when historicalData is small, and runs calibration when enough', async () => {

@@ -66,7 +66,7 @@ import {
 } from './src/orchestration/service-manager';
 import { buildDecisionFromOptimization, buildPlaceholderDecision } from './src/util/decision-helper';
 import { TimeZoneHelper, getTimeZoneName } from './src/util/time-zone-helper';
-import { COMFORT_CONSTANTS, PRICE_CONSTANTS } from './src/constants';
+import { COMFORT_CONSTANTS, OPTIMIZATION_CONSTANTS, PRICE_CONSTANTS } from './src/constants';
 import { LogLevel } from './src/util/logger';
 import { getPriceSource, gridFeeOnTopOfPrices } from './src/services/settings-loader';
 import { CurrencyDetector } from './src/util/currency-detector';
@@ -1020,7 +1020,7 @@ async function runHourlyOptimizerOnce({ homey }: ApiHandlerContext): Promise<any
   }
 }
 
-let hourlyRunInFlight: Promise<any> | null = null;
+let hourlyRunInFlight: { run: Promise<any>; startedAtMs: number } | null = null;
 
 const apiHandlers: ApiHandlers = {
   // API endpoints for hot water functionality
@@ -1363,16 +1363,20 @@ const apiHandlers: ApiHandlers = {
   },
 
   getRunHourlyOptimizer: async (context: ApiHandlerContext) => {
-    if (hourlyRunInFlight) {
+    const maxMs = OPTIMIZATION_CONSTANTS.HOURLY_RUN_MAX_MINUTES * 60000;
+    if (hourlyRunInFlight && Date.now() - hourlyRunInFlight.startedAtMs < maxMs) {
       context.homey.app.log('Hourly optimizer already running; waiting for that run instead of starting another');
-      return hourlyRunInFlight;
+      return hourlyRunInFlight.run;
     }
-    const run = runHourlyOptimizerOnce(context);
-    hourlyRunInFlight = run;
+    if (hourlyRunInFlight) {
+      context.homey.app.error(`Hourly optimizer run in flight for over ${OPTIMIZATION_CONSTANTS.HOURLY_RUN_MAX_MINUTES} min; starting a new one`);
+    }
+    const entry = { run: runHourlyOptimizerOnce(context), startedAtMs: Date.now() };
+    hourlyRunInFlight = entry;
     try {
-      return await run;
+      return await entry.run;
     } finally {
-      if (hourlyRunInFlight === run) hourlyRunInFlight = null;
+      if (hourlyRunInFlight === entry) hourlyRunInFlight = null;
     }
   },
 

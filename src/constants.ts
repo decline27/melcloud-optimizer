@@ -235,11 +235,6 @@ export const PRICE_SHIFT_CONSTANTS = {
      */
     DEFAULT_PREHEAT_MAX_HOURS: 4,
     /**
-     * The 5-minute poll ends a coast whose room has fallen its drop, but only this long after the
-     * last setpoint write: the owner's rule is at most one setpoint change per hour.
-     */
-    COAST_GUARD_MIN_GAP_MINUTES: 60,
-    /**
      * Hours the room needs to recover after a coast before another coast can start, so a coast
      * waits for a dearer window starting within (coast length + this). Live 2026-11-25: the room
      * was back to its pre-coast reading about 1.7 h after the coast ended.
@@ -256,6 +251,11 @@ export const PRICE_SHIFT_CONSTANTS = {
 };
 
 export const OPTIMIZATION_CONSTANTS = {
+    /**
+     * An optimizer run still in flight after this long no longer holds back the next one
+     * (api.ts single-flight): a run that never settles must not block every later run, minutes.
+     */
+    HOURLY_RUN_MAX_MINUTES: 15,
     MIN_SAVINGS_FOR_LEARNING: 0.05, // NOK/EUR etc
     MAX_RECONNECT_ATTEMPTS: 3,
     RECONNECT_DELAY_MS: 5000,

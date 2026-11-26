@@ -164,9 +164,11 @@ start when a fully priced window of that length, starting within (coast length +
 mean price at least the retiming threshold (0.05/kWh) higher. Live 2026-11-26: without this the
 coast would start at 09:00 (4.9) and use up the room before the 16-19 peak (5.4-5.6).
 
-Guards for a target below the minimum: the 5-minute poll runs the optimizer as soon as the room
-has fallen the drop (at least 60 min after the last setpoint write, so at most one change an hour),
-and a run that stops early (stale prices, MELCloud unreachable) ends such a coast.
+Checked hourly (the owner's rule: at most one setpoint change an hour); at the measured cooling
+rate the room falls about 0.15 °C past the drop before the next check, under the 0.5 °C sensor step.
+A run that stops early (stale prices, MELCloud unreachable) ends a coast whose target is below the
+comfort minimum. If the app or MELCloud is down mid-coast, the unit's own thermostat at the coast
+target is the limit: up to the stop margin below the minimum.
 
 Preheat: a flow boost of kind `preheat` (same cap and step as the flow boost), entered at once
 from a room at or below the band middle when a peak lies ahead whose delivered ratio to now

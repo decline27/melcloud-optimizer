@@ -68,7 +68,7 @@ Curve mode the zone target is an on/off gate, so to stop the unit it must sit th
 below the room. A coast (`decideCoast` in `src/services/price-shift.ts`) may set the target up to
 `curve_gate_off_offset_c` below the comfort minimum, but only starts when the room minus
 `price_shift_coast_drop_c` is still at or above the minimum, and ends when the room has fallen
-that drop. The 5-minute poll ends it early, at most once an hour, and so does a run that stops early.
+that drop (checked hourly; a run that stops early also ends it).
 Do not tighten this back to "target >= minimum". With a 20-22 band and the room at 20.5, that
 rule made coasting impossible.
 

@@ -214,7 +214,7 @@ describe('Optimizer: coasting in Curve mode', () => {
     mockTibber.getPrices.mockResolvedValue(twoHourPeak());
     mockMel.getDeviceState.mockResolvedValue(device(20.5, 19, true));
     await optimizer.runOptimization();
-    expect(mockMel.setDeviceTemperature).not.toHaveBeenCalledWith('device-1', 1, 20);
+    expect(mockMel.setDeviceTemperature).not.toHaveBeenCalled();
     expect(store.price_coast_state).toMatchObject({ active: true });
 
     // The room reaches the 20 °C minimum: the coast ends and the target goes back.

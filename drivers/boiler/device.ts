@@ -7,8 +7,6 @@ import { HomeyLogger, LogLevel } from '../../src/util/logger';
 import { MelCloudDevice } from '../../src/types';
 import { getZoneOperationalState } from '../../src/util/zone-mode';
 import { isRunningOperationMode, recordRunSample } from '../../src/util/run-price-ledger';
-import { coastReachedEnd, parseCoastState, PRICE_COAST_STATE_KEY } from '../../src/services/price-shift';
-import { SettingsLoader } from '../../src/services/settings-loader';
 import { PresenceService, syncOccupancyFromPresence } from '../../src/services/presence-service';
 import {
   applyMeasuredDay,
@@ -34,7 +32,7 @@ import {
   summarizePowerCalibration
 } from '../../src/util/power-calibration';
 import { HouseMeterService } from '../../src/services/house-meter-service';
-import { COMPRESSOR_CYCLE_CONSTANTS, ENERGY_METER_CONSTANTS, PRICE_SHIFT_CONSTANTS } from '../../src/constants';
+import { COMPRESSOR_CYCLE_CONSTANTS, ENERGY_METER_CONSTANTS } from '../../src/constants';
 import { getTimeZoneName } from '../../src/util/time-zone-helper';
 import moment from 'moment-timezone';
 import { COMFORT_CONSTANTS } from '../../src/constants';
@@ -60,8 +58,6 @@ module.exports = class BoilerDevice extends Homey.Device {
   private presenceService?: PresenceService;
   /** Flow temperature from the last unit reading (sampleCompressor), for the shadow curve. */
   private lastFlowC: number | null = null;
-  /** Start time of the coast the poll last ended early, so one coast triggers one run. */
-  private coastGuardRunFor: number | null = null;
   private houseMeterService?: HouseMeterService;
   /** Compressor W/Hz measured with the house meter, once enough starts and stops were seen. */
   private measuredWPerHz: number | null = null;
@@ -1428,31 +1424,6 @@ module.exports = class BoilerDevice extends Homey.Device {
   }
 
   /**
-   * A running coast (price pause) whose room has fallen its full drop ends now rather than at
-   * the next hourly run: the coast target may sit below the comfort minimum, so waiting up to an
-   * hour could take the room past it. Runs the optimizer once per coast; never throws.
-   */
-  private checkCoastGuard(roomC: number): void {
-    try {
-      const state = parseCoastState(this.homey.settings.get(PRICE_COAST_STATE_KEY));
-      if (!state.active || state.startedAtMs === undefined || this.coastGuardRunFor === state.startedAtMs) return;
-      // At most one setpoint change an hour: a coast that reached its drop sooner waits for the hourly run.
-      const lastWriteMs = Number(this.homey.settings.get('last_setpoint_change_ms')) || state.startedAtMs;
-      if (Date.now() - lastWriteMs < PRICE_SHIFT_CONSTANTS.COAST_GUARD_MIN_GAP_MINUTES * 60000) return;
-      const shift = new SettingsLoader(this.homey as any, this.logger).loadPriceShiftSettings();
-      if (!coastReachedEnd(state, Number.isFinite(roomC) && roomC > -39 ? roomC : null, shift.coastDropC)) return;
-      this.coastGuardRunFor = state.startedAtMs;
-      this.logger.log(`Coast guard: room ${roomC.toFixed(1)}°C has fallen the ${shift.coastDropC}°C coast drop; running the optimizer now to end the coast`);
-      const app = (this.homey as unknown as { app?: unknown }).app as { runHourlyOptimizer?: () => Promise<unknown> };
-      if (typeof app?.runHourlyOptimizer === 'function') {
-        app.runHourlyOptimizer().catch(err => this.logger.error('Coast guard optimizer run failed', err as Error));
-      }
-    } catch (error) {
-      this.logger.error('Coast guard check failed', error as Error);
-    }
-  }
-
-  /**
    * Update operational state capabilities
    */
   private async updateOperationalStates(deviceState: MelCloudDevice) {
@@ -1490,7 +1461,6 @@ module.exports = class BoilerDevice extends Homey.Device {
         } catch (ledgerErr) {
           this.logger.error('Failed to record run sample', ledgerErr as Error);
         }
-        this.checkCoastGuard(Number(deviceState.RoomTemperatureZone1));
       }
 
       // Home/away from Homey presence (when chosen); a failure must not stop the poll.

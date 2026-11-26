@@ -355,16 +355,6 @@ export function coastFloorC(input: { comfortMinC: number; gateOffsetC: number })
   return input.comfortMinC - Math.max(0, input.gateOffsetC);
 }
 
-/**
- * For the 5-minute poll: a running coast whose room has fallen its full drop should end now, not
- * at the next hourly run. The coast target may sit below the comfort minimum (coastFloorC), so
- * waiting up to an hour would let the room fall further than the guard allows.
- */
-export function coastReachedEnd(state: CoastState, roomC: number | null, coastDropC: number): boolean {
-  if (!state.active || state.startRoomC === undefined || roomC === null || !Number.isFinite(roomC)) return false;
-  return roomC <= state.startRoomC - coastDropC + EPS;
-}
-
 const fmtP = (v: number | null | undefined) => (v === null || v === undefined ? '?' : v.toFixed(2));
 
 export function decideCoast(input: CoastInput, previous: CoastState, settings: PriceShiftSettings): CoastDecision {

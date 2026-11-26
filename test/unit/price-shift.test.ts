@@ -1,6 +1,5 @@
 import {
   classifyPriceWindow,
-  coastReachedEnd,
   decideCoast,
   parseCoastState,
   CoastInput,
@@ -207,16 +206,6 @@ describe('classifyPriceWindow: coast peak aiming', () => {
     const shortReach = classifyPriceWindow(day, atLocal(9), { ...aim, coastRecoveryHours: 0 });
     expect(shortReach.coastBetterLaterMs).toBe(Date.UTC(2026, 10, 26, 11));
     expect(classifyPriceWindow(day, atLocal(9), opts).coastBetterLaterMs).toBeNull();
-  });
-});
-
-describe('coastReachedEnd (5-minute poll guard)', () => {
-  it('is true once the room has fallen the full drop of a running coast, and never for an idle one', () => {
-    const c = coasting({ startRoomC: 20.5 });
-    expect(coastReachedEnd(c, 20.5, 0.5)).toBe(false);
-    expect(coastReachedEnd(c, 20.0, 0.5)).toBe(true);
-    expect(coastReachedEnd(c, null, 0.5)).toBe(false);
-    expect(coastReachedEnd(INITIAL_COAST_STATE, 18, 0.5)).toBe(false);
   });
 });
 
