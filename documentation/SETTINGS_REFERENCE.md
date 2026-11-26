@@ -117,10 +117,15 @@ Read fresh on every optimizer run. State is kept in `flow_boost_state` (not user
 | `flow_boost_max_flow_c` | 45 | 30-55°C | Highest water temperature the boost sets |
 | `flow_boost_exit_margin_c` | 0.5 | 0-2°C | Back to Curve once the room is within this much of the reference |
 | `flow_boost_raise_hours` | 2 | 1-6 h | Hours without a new room high before the water goes up another step |
+| `flow_boost_stall_hours` | 4 | 1-24 h | A comfort boost at `flow_boost_max_flow_c` with no new room high for this long has stalled and returns to Curve mode (never while the room is below the comfort minimum) |
+| `flow_boost_stall_rest_hours` | 12 | 0-48 h | After a stall, no new comfort boost for this long unless the room falls below the comfort minimum |
 
 Raises need `flow_boost_raise_hours` without a new room high and at least `min_setpoint_change_minutes` since the last write.
 Entering and raising wait out EXPENSIVE / VERY_EXPENSIVE hours unless the room is below the comfort
 minimum. If the zone leaves Flow mode outside the app, the boost is released without a write.
+A stalled boost (live 2026-11-26: six hours at the 45 °C cap, room flat at 20.5 °C at 0 °C outdoor)
+means the house cannot be lifted at this weather: Flow mode then only costs a little more than the
+curve and keeps any coast from starting, so it ends and rests.
 
 ### Price shifting (Curve mode)
 

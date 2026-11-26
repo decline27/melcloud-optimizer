@@ -241,6 +241,8 @@ export class SettingsLoader {
             maxFlowC: this.getNumber('flow_boost_max_flow_c', d.DEFAULT_MAX_FLOW_C, { min: 30, max: 55 }),
             exitMarginC: this.getNumber('flow_boost_exit_margin_c', d.DEFAULT_EXIT_MARGIN_C, { min: 0, max: 2 }),
             raiseHours: this.getNumber('flow_boost_raise_hours', d.DEFAULT_RAISE_HOURS, { min: 1, max: 6 }),
+            stallHours: this.getNumber('flow_boost_stall_hours', d.DEFAULT_STALL_HOURS, { min: 1, max: 24 }),
+            stallRestHours: this.getNumber('flow_boost_stall_rest_hours', d.DEFAULT_STALL_REST_HOURS, { min: 0, max: 48 }),
         };
     }
 

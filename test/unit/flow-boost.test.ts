@@ -17,7 +17,9 @@ const settings: FlowBoostSettings = {
   stepC: 2,
   maxFlowC: 45,
   exitMarginC: 0.5,
-  raiseHours: 2
+  raiseHours: 2,
+  stallHours: 4,
+  stallRestHours: 12
 };
 
 // The 2026-11-22 evening: target 22, room 19, curve at 36 °C water, 2 °C outdoor.
@@ -162,6 +164,39 @@ describe('decideFlowBoost: while boosting', () => {
   it('holds at the cap', () => {
     const d = decideFlowBoost(input({ zoneMode: 1 }), active({ flowTargetC: 45 }), settings);
     expect(d.action).toBe('hold');
+  });
+
+  it('ends a boost stalled at the cap and rests before boosting again, unless the room is below the minimum', () => {
+    // Live 2026-11-26: 45 °C since 03:00, room flat at 20.5 °C, band 20-24 (minimum 20).
+    const atCap = active({ flowTargetC: 45, bestRoomC: 20.5, lastWriteAtMs: T0 - 4 * HOUR, lastProgressAtMs: T0 - 4 * HOUR });
+    const warm = { zoneMode: 1, roomC: 20.5, comfortMinC: 20 };
+    const d = decideFlowBoost(input(warm), atCap, settings);
+    expect(d.action).toBe('exit');
+    expect(d.reason).toMatch(/stalled/);
+    expect(d.state).toEqual({ active: false, deficitSinceMs: null, stalledUntilMs: T0 + 12 * HOUR });
+
+    // Not yet 4 h, or not at the cap, or the room just rose: keeps going.
+    const young = active({ flowTargetC: 45, bestRoomC: 20.5, lastWriteAtMs: T0 - 3 * HOUR, lastProgressAtMs: T0 - 3 * HOUR });
+    expect(decideFlowBoost(input(warm), young, settings).action).toBe('hold');
+    expect(decideFlowBoost(input(warm), { ...atCap, flowTargetC: 43 }, settings).action).toBe('raise');
+    expect(decideFlowBoost(input({ ...warm, roomC: 21 }), atCap, settings).action).toBe('hold');
+    // Below the comfort minimum the boost is what holds the room: it never stalls out.
+    expect(decideFlowBoost(input({ zoneMode: 1, roomC: 19.5, comfortMinC: 20 }), atCap, settings).action).toBe('hold');
+
+    // Resting: the deficit does not start a new boost, and the rest survives a restart.
+    const rested = parseFlowBoostState(JSON.parse(JSON.stringify(d.state)));
+    expect(rested.stalledUntilMs).toBe(T0 + 12 * HOUR);
+    const curve = { roomC: 20.5, comfortMinC: 20 };
+    const waiting = decideFlowBoost(input({ ...curve, nowMs: T0 + 6 * HOUR }), { ...rested, deficitSinceMs: T0 }, settings);
+    expect(waiting.action).toBe('none');
+    expect(waiting.state.stalledUntilMs).toBe(T0 + 12 * HOUR);
+    // ...unless the room has fallen below the comfort minimum.
+    const cold = decideFlowBoost(input({ roomC: 19.5, comfortMinC: 20, nowMs: T0 + 6 * HOUR }), { ...rested, deficitSinceMs: T0 + 3 * HOUR }, settings);
+    expect(cold.action).toBe('enter');
+    // After the rest, the deficit has to last the entry hours again.
+    const after = decideFlowBoost(input({ ...curve, nowMs: T0 + 13 * HOUR }), rested, settings);
+    expect(after.action).toBe('none');
+    expect(after.state.deficitSinceMs).toBe(T0 + 13 * HOUR);
   });
 
   it('does not raise in an expensive hour above the comfort minimum, and does not exit for price', () => {

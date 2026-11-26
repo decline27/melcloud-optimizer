@@ -514,6 +514,18 @@
             <p class="homey-form-helper">Hotter water lowers efficiency (about 2–3 % per °C). Keep this at what your radiators or floor need.</p>
           </div>
         </div>
+        <div class="homey-form-row">
+          <div class="homey-form-col">
+            <label class="homey-form-label" for="flow_boost_stall_hours">Give up at max water after (hours)</label>
+            <input class="homey-form-input" id="flow_boost_stall_hours" type="number" min="1" max="24" step="1" value="4" />
+            <p class="homey-form-helper">A boost already at the max water temperature that has not warmed the room for this long ends. Not while the room is below your minimum.</p>
+          </div>
+          <div class="homey-form-col">
+            <label class="homey-form-label" for="flow_boost_stall_rest_hours">Then no boost for (hours)</label>
+            <input class="homey-form-input" id="flow_boost_stall_rest_hours" type="number" min="0" max="48" step="1" value="12" />
+            <p class="homey-form-helper">After giving up, wait this long before boosting again, unless the room drops below your minimum.</p>
+          </div>
+        </div>
       </div>
       <div class="homey-form-group">
         <label class="homey-form-checkbox">
@@ -1004,6 +1016,8 @@
         { key: 'flow_boost_step_c', min: 1, max: 5, label: 'flow boost water step' },
         { key: 'flow_boost_max_flow_c', min: 30, max: 55, label: 'flow boost max water temperature' },
         { key: 'flow_boost_raise_hours', min: 1, max: 6, label: 'flow boost raise delay' },
+        { key: 'flow_boost_stall_hours', min: 1, max: 24, label: 'flow boost give-up time' },
+        { key: 'flow_boost_stall_rest_hours', min: 0, max: 48, label: 'flow boost rest after giving up' },
         // Price shifting; ranges match SettingsLoader.loadPriceShiftSettings.
         { key: 'price_shift_coast_step_c', min: 1, max: 6, label: 'largest pause step' },
         { key: 'price_shift_coast_drop_c', min: 0.5, max: 2, label: 'pause resume drop' },

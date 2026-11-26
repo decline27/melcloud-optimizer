@@ -158,6 +158,14 @@ export const FLOW_BOOST_CONSTANTS = {
      * first 0.5 °C sensor step came 1.5 h after the boost started, so one hour raised too early.
      */
     DEFAULT_RAISE_HOURS: 2,
+    /**
+     * A comfort boost at the water cap whose room has made no new high for this long has stalled:
+     * it ends and returns to Curve mode, hours. Live 2026-11-26 00-06: six hours at the 45 °C cap
+     * at 0 °C outdoor held the room at 20.5 °C without raising it, and kept any coast from starting.
+     */
+    DEFAULT_STALL_HOURS: 4,
+    /** After a stall, no new comfort boost for this long (unless the room drops below the comfort minimum), hours. */
+    DEFAULT_STALL_REST_HOURS: 12,
     /** Hardware range MELCloud accepts for SetHeatFlowTemperatureZone1, °C. Not a preference. */
     FLOW_SETPOINT_MIN_C: 25,
     FLOW_SETPOINT_MAX_C: 60,

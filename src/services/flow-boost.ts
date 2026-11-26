@@ -20,7 +20,11 @@
  *    nothing for an hour or more after a change, so one hour was too short (live 2026-11-23:
  *    first 0.5 °C step 1.5 h after entering).
  *  - exit: the room is within `exitMarginC` of the reference, or the user turned the boost off.
- *    The zone goes back to Curve mode.
+ *    The zone goes back to Curve mode. A comfort boost also exits when it has stalled: at the
+ *    water cap with no new room high for `stallHours`, while the room is at or above the comfort
+ *    minimum. The house then cannot be lifted at this weather, and Flow mode only costs a little
+ *    more than the curve and blocks any coast. No new comfort boost for `stallRestHours`, unless
+ *    the room falls below the comfort minimum.
  *  - release: the zone left Flow mode without the app (the user changed it). Forget the boost
  *    and write nothing; the user's choice wins.
  *
@@ -51,6 +55,10 @@ export interface FlowBoostSettings {
   exitMarginC: number;
   /** Hours without a new room high before the water is raised another step. */
   raiseHours: number;
+  /** A comfort boost at the water cap with no new room high for this long ends (stalled). */
+  stallHours: number;
+  /** After a stall, no new comfort boost for this long, hours (0: none). */
+  stallRestHours: number;
 }
 
 export interface FlowBoostState {
@@ -68,6 +76,8 @@ export interface FlowBoostState {
   preBoostPowerW?: number;
   /** Why the boost runs: a comfort deficit (default) or a cheap hour before a price peak. */
   kind?: FlowBoostKind;
+  /** Not active: a comfort boost stalled at the cap, so none starts again before this, ms. */
+  stalledUntilMs?: number;
 }
 
 export type FlowBoostKind = 'comfort' | 'preheat';
@@ -128,6 +138,7 @@ export function parseFlowBoostState(raw: unknown): FlowBoostState {
   return {
     active,
     deficitSinceMs: num(r.deficitSinceMs) ?? null,
+    ...(!active && num(r.stalledUntilMs) !== undefined ? { stalledUntilMs: num(r.stalledUntilMs) } : {}),
     ...(active ? {
       startedAtMs: num(r.startedAtMs),
       lastWriteAtMs: num(r.lastWriteAtMs),
@@ -224,6 +235,17 @@ export function decideFlowBoost(
         state: idle
       };
     }
+    const stalled = stallCheck(input, previous, settings);
+    if (stalled && !belowComfortMin) {
+      return {
+        action: 'exit',
+        reason: `Boost stalled: water at the ${previous.flowTargetC}°C cap and no new room high for ${stalled.toFixed(1)} h ` +
+          `(room ${fmt(roomC)}°C, target ${fmt(referenceC)}°C); returning to Curve mode, no comfort boost for ${settings.stallRestHours} h`,
+        state: settings.stallRestHours > 0
+          ? { active: false, deficitSinceMs: null, stalledUntilMs: nowMs + settings.stallRestHours * 3600000 }
+          : idle
+      };
+    }
     return continueBoost(input, previous, settings, referenceC, priceExpensive && !belowComfortMin);
   }
 
@@ -257,6 +279,19 @@ export function decideFlowBoost(
       kind: 'preheat'
     }
   };
+}
+
+/**
+ * Hours a boost has sat at the water cap without a new room high, when that is at least
+ * `stallHours`; null otherwise. A rise this run (room above the best seen) is progress.
+ */
+function stallCheck(input: FlowBoostInput, previous: FlowBoostState, settings: FlowBoostSettings): number | null {
+  const flowTargetC = previous.flowTargetC;
+  if (flowTargetC === undefined || !Number.isFinite(settings.stallHours)) return null;
+  if (clampFlow(flowTargetC + settings.stepC, settings.maxFlowC) > flowTargetC) return null;
+  if (previous.bestRoomC === undefined || input.roomC > previous.bestRoomC) return null;
+  const sinceH = (input.nowMs - Math.max(previous.lastWriteAtMs ?? 0, previous.lastProgressAtMs ?? 0)) / 3600000;
+  return sinceH >= settings.stallHours - 0.05 ? sinceH : null;
 }
 
 /** Hold or raise an active boost toward `referenceC`. */
@@ -324,8 +359,18 @@ function decideComfortEntry(
   if (input.zoneMode !== ZoneOperationMode.Curve) {
     return { action: 'none', reason: 'Zone 1 not in Curve mode', state: idle };
   }
+  const resting = previous.stalledUntilMs !== undefined && nowMs < previous.stalledUntilMs;
+  const rest: FlowBoostState = resting ? { ...idle, stalledUntilMs: previous.stalledUntilMs } : idle;
   if (deficitC < settings.entryDeficitC) {
-    return { action: 'none', reason: `Room ${fmt(roomC)}°C within ${settings.entryDeficitC}°C of the ${fmt(referenceC)}°C target`, state: idle };
+    return { action: 'none', reason: `Room ${fmt(roomC)}°C within ${settings.entryDeficitC}°C of the ${fmt(referenceC)}°C target`, state: rest };
+  }
+  if (resting && !belowComfortMin) {
+    const leftH = ((previous.stalledUntilMs as number) - nowMs) / 3600000;
+    return {
+      action: 'none',
+      reason: `Room ${fmt(deficitC)}°C below target, but the last boost stalled at the water cap; no comfort boost for another ${leftH.toFixed(1)} h`,
+      state: rest
+    };
   }
 
   const deficitSinceMs = previous.deficitSinceMs ?? nowMs;
