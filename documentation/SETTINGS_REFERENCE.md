@@ -11,7 +11,7 @@
 
 ## Automatic fine-tuning (14.0.80)
 
-These settings live under **Fine-tuning (optional)** on the settings page and default to
+These settings live under **Advanced** on the settings page (the three Smart heating switches are near the top; their tuning is under Advanced) and default to
 **Automatic**: `deadband_c`, `curve_gate_off_offset_c`, `min_setpoint_change_minutes`, `temp_step_max`,
 `preheat_cheap_percentile`, `tank_temp_step`, `temp_step_zone2`, `log_level`.
 

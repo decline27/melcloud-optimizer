@@ -2890,7 +2890,7 @@ export class Optimizer {
         appendJournalEvent(this.homey.settings, event);
         if (coast.failed) {
           void this.postNotice(`Pause heating: ${coast.reason}. Not retried until the expensive hours are over. ` +
-            'If this repeats, raise Curve Stop Margin in the settings.');
+            'If this repeats, raise Advanced > Setpoint limits > Curve stop margin in the settings.');
         }
       }
     } catch (error) {

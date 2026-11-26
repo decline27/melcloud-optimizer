@@ -190,12 +190,12 @@
   </head>
   <body>
     <header class="homey-header">
-      <h1 class="homey-title">MELCloud Optimizer Settings</h1>
-      <p class="homey-subtitle">Configure your credentials and temperature settings</p>
+      <h1 class="homey-title">MELCloud Optimizer</h1>
+      <p class="homey-subtitle">Connect once, choose your comfort, and the app runs by itself. Everything under Advanced already has tested values.</p>
     </header>
 
     <details class="homey-form-fieldset" open>
-      <summary class="homey-form-legend">Quick Start: MELCloud & Device</summary>
+      <summary class="homey-form-legend">Connect to MELCloud</summary>
       <div class="homey-form-group">
         <label class="homey-form-label" for="melcloud_user">Email</label>
         <input class="homey-form-input" id="melcloud_user" type="email" autocomplete="username" aria-describedby="melcloud_user_help" value="" />
@@ -208,7 +208,7 @@
       </div>
 
       <div class="homey-form-group">
-        <button id="refresh_devices" class="homey-button-primary">Refresh Device List</button>
+        <button id="refresh_devices" class="homey-button-primary">Find my heat pump</button>
         <span id="device_refresh_status" role="status" aria-live="polite"></span>
       </div>
 
@@ -229,27 +229,27 @@
 
       <div class="homey-form-group">
         <details>
-          <summary class="homey-form-label">Advanced: Manual ID entry</summary>
+          <summary class="homey-form-label">Enter device IDs by hand</summary>
           <label class="homey-form-checkbox">
             <input type="checkbox" id="show_manual_entry" />
             <span>Show manual ID entry fields</span>
           </label>
-          <p class="homey-form-helper">This option only affects this page and is not saved.</p>
+          <p class="homey-form-helper">Only needed if your heat pump does not appear in the list above. This switch only affects this page and is not saved.</p>
+          <div id="manual_id_entry" style="display: none;">
+            <div class="homey-form-group">
+              <label class="homey-form-label" for="manual_device_id">Device ID</label>
+              <input class="homey-form-input" id="manual_device_id" type="text" value="" />
+              <p class="homey-form-helper">The ID of your heat pump device in MELCloud (not stored; used only when saving)</p>
+            </div>
+            <div class="homey-form-group">
+              <label class="homey-form-label" for="manual_building_id">Building ID</label>
+              <input class="homey-form-input" id="manual_building_id" type="text" value="" />
+              <p class="homey-form-helper">The ID of the building (not stored; used only when saving)</p>
+            </div>
+          </div>
         </details>
       </div>
 
-      <div id="manual_id_entry" style="display: none;">
-        <div class="homey-form-group">
-          <label class="homey-form-label" for="manual_device_id">Manual Device ID</label>
-          <input class="homey-form-input" id="manual_device_id" type="text" value="" />
-          <p class="homey-form-helper">The ID of your heat pump device in MELCloud (not stored; used only when saving)</p>
-        </div>
-        <div class="homey-form-group">
-          <label class="homey-form-label" for="manual_building_id">Manual Building ID</label>
-          <input class="homey-form-input" id="manual_building_id" type="text" value="" />
-          <p class="homey-form-helper">The ID of the building (not stored; used only when saving)</p>
-        </div>
-      </div>
     </details>
 
     <!-- Comfort -->
@@ -308,8 +308,37 @@
       </div>
     </details>
 
+    <!-- Smart heating -->
+    <details class="homey-form-fieldset" id="smart_heating_fieldset" open>
+      <summary class="homey-form-legend">Smart heating</summary>
+      <div class="homey-form-group">
+        <p class="homey-form-helper">What the app may do besides moving the temperature target with the price. Made for heat pumps that run zone 1 in Curve mode. All three stay inside your comfort range. Their fine-tuning is under Advanced.</p>
+      </div>
+      <div class="homey-form-group">
+        <label class="homey-form-checkbox">
+          <input type="checkbox" id="price_shift_coast_enabled" />
+          <span>Pause heating in the most expensive hours</span>
+        </label>
+        <p class="homey-form-helper">The heat pump stops for a few hours where the price is highest and starts again before the room drops below your comfort minimum. Saves money and energy.</p>
+      </div>
+      <div class="homey-form-group">
+        <label class="homey-form-checkbox">
+          <input type="checkbox" id="price_shift_preheat_enabled" />
+          <span>Heat ahead before expensive hours</span>
+        </label>
+        <p class="homey-form-helper">In the cheap hours just before a price peak the house gets a little extra heat, so a pause can last through the peak. It uses some extra energy, so it only runs when the price difference pays for it.</p>
+      </div>
+      <div class="homey-form-group">
+        <label class="homey-form-checkbox">
+          <input type="checkbox" id="flow_boost_enabled" />
+          <span>Extra heat when the room cannot reach the target</span>
+        </label>
+        <p class="homey-form-helper">MELCloud cannot change your heating curve. When the room stays well below the target while the heat pump is already heating, the app raises the water temperature for a while (Flow mode, never above your limit) and goes back to Curve mode once the room has caught up. Heat ahead uses the same water limit, with this switch on or off.</p>
+      </div>
+    </details>
+
     <details class="homey-form-fieldset">
-      <summary class="homey-form-legend">Electricity Prices</summary>
+      <summary class="homey-form-legend">Electricity prices</summary>
       <div class="homey-form-group">
         <p class="homey-form-helper">Without a Tibber token the app uses ENTSO-E day-ahead prices (no account needed). Enter your Tibber token to use Tibber's prices instead.</p>
         <span class="homey-form-helper" id="price_source_status"></span>
@@ -317,7 +346,7 @@
 
       <div id="tibber_connection_group">
         <div class="homey-form-group">
-          <label class="homey-form-label" for="tibber_token">Tibber API Token (optional)</label>
+          <label class="homey-form-label" for="tibber_token">Tibber token (optional)</label>
           <input class="homey-form-input" id="tibber_token" type="password" value="" />
           <p class="homey-form-helper">Get your token from <a href="https://developer.tibber.com/" target="_blank">https://developer.tibber.com/</a></p>
         </div>
@@ -335,14 +364,69 @@
       </div>
 
       <div class="homey-form-group">
-        <label class="homey-form-label" for="grid_fee_per_kwh">Grid Fee (per kWh, optional)</label>
+        <label class="homey-form-label" for="grid_fee_per_kwh">Grid fee per kWh (optional)</label>
         <input class="homey-form-input" id="grid_fee_per_kwh" type="number" min="0" step="0.01" placeholder="e.g., 1.04" />
         <p class="homey-form-helper">Your network fee per kWh, as on your bill. Savings count it for every kWh the heat pump did not need to buy. With ENTSO-E prices it replaces the typical grid fee in the consumer price.</p>
       </div>
+
+      <details class="homey-form-group" id="entsoe_quick_settings">
+        <summary class="homey-form-label">Without Tibber: ENTSO-E price zone</summary>
+        <div class="homey-form-group">
+          <label class="homey-form-label" for="entsoe_zone_input">ISO or EIC</label>
+          <input class="homey-form-input" id="entsoe_zone_input" type="text" placeholder="Automatic" autocomplete="off" value="" />
+          <p class="homey-form-helper">Leave empty for automatic: the app picks the zone from your Homey's location, including the right zone in Sweden, Norway, Denmark and Italy. Homes close to a zone border may want to check it.</p>
+        </div>
+        <div class="homey-form-group">
+          <button type="button" class="homey-button-secondary" id="entsoe_auto_detect">Detect again</button>
+          <button type="button" class="homey-button-secondary" id="entsoe_open_full" aria-expanded="false">Open zone map</button>
+        </div>
+        <div class="homey-form-group" id="entsoe_full_container" hidden>
+          <iframe
+            id="entsoe_full_frame"
+            title="ENTSO-E detailed settings"
+            style="width: 100%; min-height: 600px; border: 1px solid var(--homey-border-color, #d0d7e2); border-radius: 8px;"
+          ></iframe>
+        </div>
+        <span class="homey-form-helper" id="entsoe_zone_status" aria-live="polite"></span>
+      </details>
+
+      <details class="homey-form-group" id="consumer_markup_section">
+        <summary class="homey-form-label">Without Tibber: taxes and fees on ENTSO-E prices</summary>
+        <label class="homey-form-checkbox">
+          <input type="checkbox" id="enable_consumer_markup" checked />
+          <span>Add taxes, fees and VAT to ENTSO-E wholesale prices</span>
+        </label>
+        <p class="homey-form-helper">On by default, with typical values for your country, so the app plans with prices close to what you pay.</p>
+        <div id="consumer_markup_config_section">
+          <label class="homey-form-label" for="consumer_markup_config">Your own price components (JSON, optional)</label>
+          <textarea class="homey-form-input" id="consumer_markup_config" rows="8" placeholder="Empty = built-in typical values (EUR)"></textarea>
+          <p class="homey-form-helper"><button type="button" class="homey-button-secondary" id="load_markup_defaults">Show built-in values</button> Edit them to make your own table; empty uses the built-in values.</p>
+          <div id="consumer_markup_status" class="homey-form-helper" style="color: #666; font-style: italic;"></div>
+        </div>
+        <div id="markup_currency_section">
+          <label class="homey-form-label" for="markup_currency_unit">Currency of your own values</label>
+          <select class="homey-form-input" id="markup_currency_unit">
+            <option value="LOCAL">Same as prices</option>
+            <option value="EUR">Euro (EUR)</option>
+            <option value="SEK">Swedish Krona (SEK)</option>
+            <option value="NOK">Norwegian Krone (NOK)</option>
+            <option value="DKK">Danish Krone (DKK)</option>
+            <option value="PLN">Polish Złoty (PLN)</option>
+            <option value="CZK">Czech Koruna (CZK)</option>
+            <option value="HUF">Hungarian Forint (HUF)</option>
+            <option value="RON">Romanian Leu (RON)</option>
+            <option value="BGN">Bulgarian Lev (BGN)</option>
+            <option value="HRK">Croatian Kuna (HRK)</option>
+            <option value="CHF">Swiss Franc (CHF)</option>
+            <option value="GBP">British Pound (GBP)</option>
+          </select>
+          <p class="homey-form-helper">Only used for your own table; the built-in values are in EUR and converted automatically.</p>
+        </div>
+      </details>
     </details>
 
     <details class="homey-form-fieldset" id="tank_fieldset">
-      <summary class="homey-form-legend">Hot Water Tank</summary>
+      <summary class="homey-form-legend">Hot water tank</summary>
       <div class="homey-form-group">
         <label class="homey-form-checkbox">
           <input type="checkbox" id="enable_tank_control" checked />
@@ -352,12 +436,12 @@
         <p id="tank_capability_warning" class="homey-form-helper" style="display:none;color:#b00;">This device may not support tank water temperature control. If unsupported, these settings have no effect.</p>
       </div>
       <div class="homey-form-group">
-        <label class="homey-form-label" for="min_tank_temp">Minimum Tank Temperature (°C)</label>
+        <label class="homey-form-label" for="min_tank_temp">Lowest tank temperature (°C)</label>
         <input class="homey-form-input" id="min_tank_temp" type="number" min="30" max="45" step="1" value="40" />
         <p class="homey-form-helper">Below this (for example after showers) the app starts a reheat straight away, whatever the price. Suggested: 41°C.</p>
       </div>
       <div class="homey-form-group">
-        <label class="homey-form-label" for="max_tank_temp">Maximum Tank Temperature (°C)</label>
+        <label class="homey-form-label" for="max_tank_temp">Highest tank temperature (°C)</label>
         <input class="homey-form-input" id="max_tank_temp" type="number" min="40" max="60" step="1" value="50" />
         <p class="homey-form-helper">Upper limit when storing heat in cheap hours. Suggested: 53°C.</p>
         <p class="homey-form-helper" id="tank_unit_max"></p>
@@ -376,11 +460,11 @@
 
       <div id="zone2_settings">
         <div class="homey-form-group">
-          <label class="homey-form-label" for="min_temp_zone2">Minimum Temperature Zone 2 (°C)</label>
+          <label class="homey-form-label" for="min_temp_zone2">Zone 2 lowest (°C)</label>
           <input class="homey-form-input" id="min_temp_zone2" type="number" min="16" max="22" step="0.5" value="" placeholder="Automatic (Home range)" />
         </div>
         <div class="homey-form-group">
-          <label class="homey-form-label" for="max_temp_zone2">Maximum Temperature Zone 2 (°C)</label>
+          <label class="homey-form-label" for="max_temp_zone2">Zone 2 highest (°C)</label>
           <input class="homey-form-input" id="max_temp_zone2" type="number" min="20" max="26" step="0.5" value="" placeholder="Automatic (Home range)" />
         </div>
       </div>
@@ -396,7 +480,7 @@
       </div>
 
       <div class="homey-form-group">
-        <label class="homey-form-label" for="timeline_verbosity">Timeline Detail</label>
+        <label class="homey-form-label" for="timeline_verbosity">Timeline detail</label>
         <select class="homey-form-input" id="timeline_verbosity">
           <option value="minimal">Minimal - Daily savings + key actions</option>
           <option value="standard" selected>Standard - Hourly summary, friendly phrasing</option>
@@ -407,9 +491,9 @@
     </details>
 
     <details class="homey-form-fieldset" id="fine_tuning_fieldset">
-      <summary class="homey-form-legend">Fine-tuning (optional)</summary>
+      <summary class="homey-form-legend">Advanced</summary>
       <div class="homey-form-group">
-        <p class="homey-form-helper">Everything in this section runs on <b>Automatic</b>: the app uses its own tested values, or what it reads from Homey (time zone, location, currency). Change a value only if you want something different; "use automatic" returns it to the app's value.</p>
+        <p class="homey-form-helper">You do not need anything here. Every value runs on <b>Automatic</b>: the app's tested values, or what it reads from Homey (time zone, location, currency). Change one only if you want something different; "use automatic" puts it back.</p>
         <p class="homey-form-helper" id="fine_tuning_migration_note" style="display:none;"></p>
       </div>
 
@@ -418,74 +502,127 @@
         <p class="homey-form-helper">Set by the comfort temperature above. Away and night follow it automatically, a little lower, unless you enter your own values.</p>
         <div class="homey-form-row">
           <div class="homey-form-col">
-            <label class="homey-form-label" for="comfort_lower_occupied">Occupied Lower (°C)</label>
+            <label class="homey-form-label" for="comfort_lower_occupied">Home: lowest (°C)</label>
             <input class="homey-form-input" id="comfort_lower_occupied" type="number" min="18" max="23" step="0.5" value="20" />
-            <p class="homey-form-helper">Heating pauses down to this in expensive hours; never undercut.</p>
+            <p class="homey-form-helper">The room never goes below this for price.</p>
           </div>
           <div class="homey-form-col">
-            <label class="homey-form-label" for="comfort_upper_occupied">Occupied Upper (°C)</label>
+            <label class="homey-form-label" for="comfort_upper_occupied">Home: highest (°C)</label>
             <input class="homey-form-input" id="comfort_upper_occupied" type="number" min="19" max="24" step="0.5" value="21" />
-            <p class="homey-form-helper">Ceiling for preheating in cheap hours.</p>
+            <p class="homey-form-helper">Heating ahead never goes above this.</p>
           </div>
         </div>
         <div class="homey-form-row">
           <div class="homey-form-col">
-            <label class="homey-form-label" for="comfort_lower_away">Away Lower (°C)</label>
+            <label class="homey-form-label" for="comfort_lower_away">Away: lowest (°C)</label>
             <input class="homey-form-input" id="comfort_lower_away" type="number" min="17" max="22" step="0.5" value="19" />
           </div>
           <div class="homey-form-col">
-            <label class="homey-form-label" for="comfort_upper_away">Away Upper (°C)</label>
+            <label class="homey-form-label" for="comfort_upper_away">Away: highest (°C)</label>
             <input class="homey-form-input" id="comfort_upper_away" type="number" min="18" max="23" step="0.5" value="20.5" />
           </div>
         </div>
         <p class="homey-form-helper" data-band-for="away"></p>
         <div class="homey-form-row">
           <div class="homey-form-col">
-            <label class="homey-form-label" for="comfort_lower_night">Night Lower (°C)</label>
+            <label class="homey-form-label" for="comfort_lower_night">Night: lowest (°C)</label>
             <input class="homey-form-input" id="comfort_lower_night" type="number" min="14" max="22" step="0.5" value="17" />
           </div>
           <div class="homey-form-col">
-            <label class="homey-form-label" for="comfort_upper_night">Night Upper (°C)</label>
+            <label class="homey-form-label" for="comfort_upper_night">Night: highest (°C)</label>
             <input class="homey-form-input" id="comfort_upper_night" type="number" min="15" max="23" step="0.5" value="19" />
           </div>
         </div>
         <p class="homey-form-helper" data-band-for="night"></p>
       </details>
 
-      <div class="homey-form-group">
-        <label class="homey-form-label">Stability</label>
+      <details class="homey-form-group" id="setpoint_limits_group">
+        <summary class="homey-form-label">Setpoint limits</summary>
+        <p class="homey-form-helper">How the app writes targets to the heat pump. The defaults suit most installations.</p>
         <div class="homey-form-row">
           <div class="homey-form-col">
-            <label class="homey-form-label" for="deadband_c">Deadband (°C)</label>
+            <label class="homey-form-label" for="deadband_c">Ignore changes smaller than (°C)</label>
             <input class="homey-form-input" id="deadband_c" type="number" min="0.1" max="2.0" step="0.1" value="0.3" />
-            <p class="homey-form-helper">Small window around target to avoid jitter. Larger = fewer changes, slower fine-tuning.</p>
+            <p class="homey-form-helper">Larger means fewer, bigger changes.</p>
           </div>
           <div class="homey-form-col">
-            <label class="homey-form-label" for="min_setpoint_change_minutes">Min Setpoint Interval (min)</label>
+            <label class="homey-form-label" for="min_setpoint_change_minutes">Minimum time between changes (min)</label>
             <input class="homey-form-input" id="min_setpoint_change_minutes" type="number" min="5" max="180" step="5" value="30" />
-            <p class="homey-form-helper">Anti-short-cycling lockout between changes. The optimizer runs once an hour, so values below 60 only matter for extra runs.</p>
+            <p class="homey-form-helper">The app decides once an hour, so this only matters for extra runs (for example after you save settings).</p>
           </div>
           <div class="homey-form-col">
-            <label class="homey-form-label" for="temp_step_max">Temperature Step (°C)</label>
+            <label class="homey-form-label" for="temp_step_max">Temperature step (°C)</label>
             <input class="homey-form-input" id="temp_step_max" type="number" min="0.5" max="1.0" step="0.5" value="0.5" />
             <p class="homey-form-helper">Max change per optimization step, and the rounding step for room targets.</p>
           </div>
           <div class="homey-form-col">
-            <label class="homey-form-label" for="curve_gate_off_offset_c">Curve Stop Margin (°C)</label>
+            <label class="homey-form-label" for="curve_gate_off_offset_c">Curve stop margin (°C)</label>
             <input class="homey-form-input" id="curve_gate_off_offset_c" type="number" min="0.5" max="2.0" step="0.5" value="1.0" />
-            <p class="homey-form-helper">Curve mode only: how far the room must be above the target before the heat pump stops. Coasting in expensive hours sets the target this far below the room.</p>
+            <p class="homey-form-helper">Curve mode: how far the room must be above the target before the heat pump stops. A pause sets the target this far below the room.</p>
           </div>
         </div>
-      </div>
-      <div class="homey-form-group">
-        <label class="homey-form-checkbox">
-          <input type="checkbox" id="flow_boost_enabled" />
-          <span>Flow boost when the curve cannot keep up (Curve mode)</span>
-        </label>
-        <p class="homey-form-helper">MELCloud cannot change the heating curve remotely. With this on, when the room stays well below the target while the heat pump is already heating, the app switches zone 1 to Flow mode with a hotter water temperature (never above the cap), raises it step by step while the room is not warming, and switches back to Curve mode once the room is close to the target. The target used here is never above the middle of your Home comfort range. Waits out expensive hours unless the room is below your comfort minimum.</p>
+        <div class="homey-form-group">
+          <label class="homey-form-label" for="tank_temp_step">Tank temperature step (°C)</label>
+          <input class="homey-form-input" id="tank_temp_step" type="number" min="1.0" max="5.0" step="1.0" value="1.0" />
+          <p class="homey-form-helper">Rounding step for tank targets. A single change can move the target by up to 4°C, or by this step if larger.</p>
+        </div>
+        <div class="homey-form-group">
+          <label class="homey-form-label" for="temp_step_zone2">Zone 2 temperature step (°C)</label>
+          <input class="homey-form-input" id="temp_step_zone2" type="number" min="0.1" max="2.0" step="0.1" value="0.5" />
+        </div>
+      </details>
+
+      <details class="homey-form-group" id="price_shift_tuning_group">
+        <summary class="homey-form-label">Pause and heat-ahead tuning</summary>
         <div class="homey-form-row">
           <div class="homey-form-col">
-            <label class="homey-form-label" for="flow_boost_entry_deficit_c">Start when room is below target by (°C)</label>
+            <label class="homey-form-label" for="price_shift_coast_step_c">Largest pause change (°C)</label>
+            <input class="homey-form-input" id="price_shift_coast_step_c" type="number" min="1" max="6" step="0.5" value="3" />
+            <p class="homey-form-helper">Starting and ending a pause each move the target in one change, by up to this much.</p>
+          </div>
+          <div class="homey-form-col">
+            <label class="homey-form-label" for="price_shift_coast_drop_c">End the pause after the room drops (°C)</label>
+            <input class="homey-form-input" id="price_shift_coast_drop_c" type="number" min="0.5" max="2" step="0.5" value="0.5" />
+          </div>
+          <div class="homey-form-col">
+            <label class="homey-form-label" for="price_shift_coast_recovery_hours">Room recovers in (hours)</label>
+            <input class="homey-form-input" id="price_shift_coast_recovery_hours" type="number" min="0" max="8" step="0.5" value="2" />
+            <p class="homey-form-helper">How long the room needs to warm up again after a pause. A pause waits for the dearest hours if they come before the room could recover.</p>
+          </div>
+        </div>
+        <div class="homey-form-row">
+          <div class="homey-form-col">
+            <label class="homey-form-label" for="price_shift_preheat_lift_c">Heat ahead to (°C above the middle of your range)</label>
+            <input class="homey-form-input" id="price_shift_preheat_lift_c" type="number" min="0.5" max="2" step="0.5" value="1" />
+          </div>
+          <div class="homey-form-col">
+            <label class="homey-form-label" for="price_shift_preheat_min_ratio">Peak must cost at least (× this hour)</label>
+            <input class="homey-form-input" id="price_shift_preheat_min_ratio" type="number" min="1" max="2" step="0.05" value="1.25" />
+            <p class="homey-form-helper">Including the grid fee. Heating ahead uses more energy, so a small difference loses money.</p>
+          </div>
+          <div class="homey-form-col">
+            <label class="homey-form-label" for="price_shift_preheat_max_hours">Heat ahead at most (hours)</label>
+            <input class="homey-form-input" id="price_shift_preheat_max_hours" type="number" min="1" max="8" step="1" value="4" />
+            <p class="homey-form-helper">Starts only this close to the expensive hours, and stops after this long. Heat stored too early leaks away before the peak.</p>
+          </div>
+          <div class="homey-form-col">
+            <label class="homey-form-label" for="preheat_horizon_hours">Hours looked at around now</label>
+            <input class="homey-form-input" id="preheat_horizon_hours" type="number" min="4" max="24" step="1" value="12" />
+            <p class="homey-form-helper">Hours before and after now that are compared, and how far ahead a price peak counts.</p>
+          </div>
+        </div>
+        <div class="homey-form-group">
+          <label class="homey-form-label" for="preheat_cheap_percentile">Share of hours counted cheap or expensive</label>
+          <input class="homey-form-input" id="preheat_cheap_percentile" type="number" min="0.05" max="0.5" step="0.05" value="0.25" />
+          <p class="homey-form-helper">0.25 = the cheapest quarter of the hours around now counts as cheap (heat ahead allowed) and the dearest quarter as expensive (pause allowed).</p>
+        </div>
+      </details>
+
+      <details class="homey-form-group" id="flow_boost_tuning_group">
+        <summary class="homey-form-label">Extra heat (flow boost) tuning</summary>
+        <div class="homey-form-row">
+          <div class="homey-form-col">
+            <label class="homey-form-label" for="flow_boost_entry_deficit_c">Start when the room is below target by (°C)</label>
             <input class="homey-form-input" id="flow_boost_entry_deficit_c" type="number" min="0.5" max="5" step="0.5" value="1.5" />
           </div>
           <div class="homey-form-col">
@@ -493,7 +630,7 @@
             <input class="homey-form-input" id="flow_boost_entry_hours" type="number" min="1" max="12" step="1" value="2" />
           </div>
           <div class="homey-form-col">
-            <label class="homey-form-label" for="flow_boost_exit_margin_c">Stop when room is within (°C)</label>
+            <label class="homey-form-label" for="flow_boost_exit_margin_c">Stop when the room is within (°C)</label>
             <input class="homey-form-input" id="flow_boost_exit_margin_c" type="number" min="0" max="2" step="0.5" value="0.5" />
           </div>
         </div>
@@ -526,199 +663,84 @@
             <p class="homey-form-helper">After giving up, wait this long before boosting again, unless the room drops below your minimum.</p>
           </div>
         </div>
-      </div>
-      <div class="homey-form-group">
-        <label class="homey-form-checkbox">
-          <input type="checkbox" id="price_shift_coast_enabled" />
-          <span>Pause heating in expensive hours (Curve mode)</span>
-        </label>
-        <p class="homey-form-helper">In the most expensive hours (the same share as the cheap percentile below, ranked over the hours around now) the target is set just below the room so the heat pump stops. One write sets it, one write puts it back when the expensive hours end or the room has dropped by the amount below. It only starts when that drop still leaves the room at or above your comfort minimum, so the room never goes below it; the target itself may go up to the Curve Stop Margin below it while paused.</p>
-        <div class="homey-form-row">
-          <div class="homey-form-col">
-            <label class="homey-form-label" for="price_shift_coast_step_c">Largest pause step (°C)</label>
-            <input class="homey-form-input" id="price_shift_coast_step_c" type="number" min="1" max="6" step="0.5" value="3" />
-            <p class="homey-form-helper">Pausing and resuming each move the target in one write, by up to this much. This replaces the Temperature Step for those two writes only.</p>
-          </div>
-          <div class="homey-form-col">
-            <label class="homey-form-label" for="price_shift_coast_drop_c">Resume after the room drops (°C)</label>
-            <input class="homey-form-input" id="price_shift_coast_drop_c" type="number" min="0.5" max="2" step="0.5" value="0.5" />
-          </div>
-          <div class="homey-form-col">
-            <label class="homey-form-label" for="price_shift_coast_recovery_hours">Room recovers in (hours)</label>
-            <input class="homey-form-input" id="price_shift_coast_recovery_hours" type="number" min="0" max="8" step="0.5" value="2" />
-            <p class="homey-form-helper">A pause waits for the most expensive hours: it does not start when a pause starting within its own length plus this many hours would save more.</p>
-          </div>
-        </div>
-      </div>
-      <div class="homey-form-group">
-        <label class="homey-form-checkbox">
-          <input type="checkbox" id="price_shift_preheat_enabled" />
-          <span>Heat ahead in cheap hours before a price peak (uses flow boost)</span>
-        </label>
-        <p class="homey-form-helper">In a cheap hour with an expensive hour coming within the horizon, and a price difference large enough to pay for the extra heat, the app runs a flow boost (same water cap and step as above) to lift the room from the middle of your Home comfort range toward the lift below, never above your comfort maximum. It ends when the room gets there or the cheap hours are over. Works with the flow boost switch on or off.</p>
-        <div class="homey-form-row">
-          <div class="homey-form-col">
-            <label class="homey-form-label" for="price_shift_preheat_lift_c">Lift above the middle of the range (°C)</label>
-            <input class="homey-form-input" id="price_shift_preheat_lift_c" type="number" min="0.5" max="2" step="0.5" value="1" />
-          </div>
-          <div class="homey-form-col">
-            <label class="homey-form-label" for="price_shift_preheat_min_ratio">Peak must cost at least (× now)</label>
-            <input class="homey-form-input" id="price_shift_preheat_min_ratio" type="number" min="1" max="2" step="0.05" value="1.25" />
-            <p class="homey-form-helper">Including the grid fee. Heating ahead uses more energy, so a small difference loses money.</p>
-          </div>
-          <div class="homey-form-col">
-            <label class="homey-form-label" for="price_shift_preheat_max_hours">Heat ahead at most (hours)</label>
-            <input class="homey-form-input" id="price_shift_preheat_max_hours" type="number" min="1" max="8" step="1" value="4" />
-            <p class="homey-form-helper">Starts only this close to the expensive hours, and stops after this long. Heat stored too early leaks away before the peak.</p>
-          </div>
-          <div class="homey-form-col">
-            <label class="homey-form-label" for="preheat_horizon_hours">Horizon (hours)</label>
-            <input class="homey-form-input" id="preheat_horizon_hours" type="number" min="4" max="24" step="1" value="12" />
-            <p class="homey-form-helper">Hours either side of now that are ranked, and how far ahead a peak counts.</p>
-          </div>
-        </div>
-      </div>
-      <div class="homey-form-group">
-        <label class="homey-form-label" for="preheat_cheap_percentile">Cheap percentile (0–1)</label>
-        <input class="homey-form-input" id="preheat_cheap_percentile" type="number" min="0.05" max="0.5" step="0.05" value="0.25" />
-        <p class="homey-form-helper">Hours in the cheapest share of the coming day count as cheap (preheating allowed); the same share of the most expensive hours count as expensive (heating pauses while the room is above your comfort minimum). In Curve mode, preheating can only store as much heat as the curve gives at the current outdoor temperature (learned over time).</p>
-      </div>
-      <div class="homey-form-group">
-        <label class="homey-form-label" for="tank_temp_step">Tank Temperature Step (°C)</label>
-        <input class="homey-form-input" id="tank_temp_step" type="number" min="1.0" max="5.0" step="1.0" value="1.0" />
-        <p class="homey-form-helper">Rounding step for tank targets. A single change can move the target by up to 4°C, or by this step if larger.</p>
-      </div>
-      <div class="homey-form-group">
-        <label class="homey-form-label" for="temp_step_zone2">Zone 2 Temperature Step (°C)</label>
-        <input class="homey-form-input" id="temp_step_zone2" type="number" min="0.1" max="2.0" step="0.1" value="0.5" />
-      </div>
-
-      <div class="homey-form-group">
-        <label class="homey-form-label" for="time_zone_name">Time Zone</label>
-        <div class="timezone-input-container">
-          <input
-            class="homey-form-input"
-            id="time_zone_name"
-            type="text"
-            list="time_zone_name_list"
-            placeholder="Automatic"
-            autocomplete="off"
-          />
-          <button type="button" class="homey-button-secondary" id="detect_time_zone_name">Use this device's zone</button>
-        </div>
-        <datalist id="time_zone_name_list"></datalist>
-        <div id="timezone_preview" class="timezone-preview" style="display: none;">
-          <p class="homey-form-helper" style="color: #007acc; font-weight: 500;">
-            Current time in selected zone: <span id="timezone_preview_time"></span>
-          </p>
-        </div>
-        <span id="time_zone_name_status" class="homey-form-helper" aria-live="polite"></span>
-        <style>
-          .timezone-input-container { display: flex; align-items: center; gap: 8px; }
-          .timezone-input-container input { flex: 1; margin: 0; }
-          .timezone-preview { background: #f8fffe; border-left: 3px solid #00cc88; padding: 8px 12px; margin: 8px 0; border-radius: 4px; }
-        </style>
-      </div>
-
-      <div class="homey-form-group">
-        <label class="homey-form-label" for="currency_code">Currency (ISO 4217)</label>
-        <input class="homey-form-input" id="currency_code" type="text" placeholder="Automatic" value="" />
-        <p class="homey-form-helper" id="currency_auto_status">Leave empty for automatic (from your home's country). Use a 3-letter code (e.g., NOK, SEK, EUR) to override.</p>
-      </div>
-
-      <div class="homey-form-group">
-        <label class="homey-form-checkbox">
-          <input type="checkbox" id="use_weather_data" checked />
-          <span>Use weather forecast (Met.no)</span>
-        </label>
-        <div class="homey-form-row">
-          <div class="homey-form-col">
-            <label class="homey-form-label" for="latitude">Latitude</label>
-            <input class="homey-form-input" id="latitude" type="number" step="0.000001" placeholder="Automatic" />
-          </div>
-          <div class="homey-form-col">
-            <label class="homey-form-label" for="longitude">Longitude</label>
-            <input class="homey-form-input" id="longitude" type="number" step="0.000001" placeholder="Automatic" />
-          </div>
-        </div>
-        <button id="detect-location" class="homey-button-secondary">Use this device's location</button>
-        <p class="homey-form-helper" id="location_auto_status">Leave empty to use the location set in Homey.</p>
-        <p id="weather_location_warning" class="homey-form-helper" style="display:none;color:#b00;">Weather is enabled but no location is known. Set a location in Homey or enter coordinates here.</p>
-      </div>
-
-      <details class="homey-form-group" id="entsoe_quick_settings">
-        <summary class="homey-form-label">ENTSO-E price zone</summary>
-        <div class="homey-form-group">
-          <label class="homey-form-label" for="entsoe_zone_input">ISO or EIC</label>
-          <input class="homey-form-input" id="entsoe_zone_input" type="text" placeholder="Automatic" autocomplete="off" value="" />
-          <p class="homey-form-helper">Leave empty for automatic: the app picks the zone from your Homey's location, including the right zone in Sweden, Norway, Denmark and Italy. Homes close to a zone border may want to check it.</p>
-        </div>
-        <div class="homey-form-group">
-          <button type="button" class="homey-button-secondary" id="entsoe_auto_detect">Detect again</button>
-          <button type="button" class="homey-button-secondary" id="entsoe_open_full" aria-expanded="false">Open zone map</button>
-        </div>
-        <div class="homey-form-group" id="entsoe_full_container" hidden>
-          <iframe
-            id="entsoe_full_frame"
-            title="ENTSO-E detailed settings"
-            style="width: 100%; min-height: 600px; border: 1px solid var(--homey-border-color, #d0d7e2); border-radius: 8px;"
-          ></iframe>
-        </div>
-        <span class="homey-form-helper" id="entsoe_zone_status" aria-live="polite"></span>
       </details>
 
-      <details class="homey-form-group" id="consumer_markup_section">
-        <summary class="homey-form-label">ENTSO-E consumer price</summary>
-        <label class="homey-form-checkbox">
-          <input type="checkbox" id="enable_consumer_markup" checked />
-          <span>Add taxes, fees and VAT to ENTSO-E wholesale prices</span>
-        </label>
-        <p class="homey-form-helper">On by default, with typical values for your country, so the app plans with prices close to what you pay.</p>
-        <div id="consumer_markup_config_section">
-          <label class="homey-form-label" for="consumer_markup_config">Your own price components (JSON, optional)</label>
-          <textarea class="homey-form-input" id="consumer_markup_config" rows="8" placeholder="Empty = built-in typical values (EUR)"></textarea>
-          <p class="homey-form-helper"><button type="button" class="homey-button-secondary" id="load_markup_defaults">Show built-in values</button> Edit them to make your own table; empty uses the built-in values.</p>
-          <div id="consumer_markup_status" class="homey-form-helper" style="color: #666; font-style: italic;"></div>
+      <details class="homey-form-group" id="region_group">
+        <summary class="homey-form-label">Location, time zone and currency</summary>
+        <p class="homey-form-helper">Read from Homey automatically. Change only if Homey has the wrong values.</p>
+        <div class="homey-form-group">
+          <label class="homey-form-label" for="time_zone_name">Time zone</label>
+          <div class="timezone-input-container">
+            <input
+              class="homey-form-input"
+              id="time_zone_name"
+              type="text"
+              list="time_zone_name_list"
+              placeholder="Automatic"
+              autocomplete="off"
+            />
+            <button type="button" class="homey-button-secondary" id="detect_time_zone_name">Use this device's zone</button>
+          </div>
+          <datalist id="time_zone_name_list"></datalist>
+          <div id="timezone_preview" class="timezone-preview" style="display: none;">
+            <p class="homey-form-helper" style="color: #007acc; font-weight: 500;">
+              Current time in selected zone: <span id="timezone_preview_time"></span>
+            </p>
+          </div>
+          <span id="time_zone_name_status" class="homey-form-helper" aria-live="polite"></span>
+          <style>
+            .timezone-input-container { display: flex; align-items: center; gap: 8px; }
+            .timezone-input-container input { flex: 1; margin: 0; }
+            .timezone-preview { background: #f8fffe; border-left: 3px solid #00cc88; padding: 8px 12px; margin: 8px 0; border-radius: 4px; }
+          </style>
         </div>
-        <div id="markup_currency_section">
-          <label class="homey-form-label" for="markup_currency_unit">Currency of your own values</label>
-          <select class="homey-form-input" id="markup_currency_unit">
-            <option value="LOCAL">Same as prices</option>
-            <option value="EUR">Euro (EUR)</option>
-            <option value="SEK">Swedish Krona (SEK)</option>
-            <option value="NOK">Norwegian Krone (NOK)</option>
-            <option value="DKK">Danish Krone (DKK)</option>
-            <option value="PLN">Polish Złoty (PLN)</option>
-            <option value="CZK">Czech Koruna (CZK)</option>
-            <option value="HUF">Hungarian Forint (HUF)</option>
-            <option value="RON">Romanian Leu (RON)</option>
-            <option value="BGN">Bulgarian Lev (BGN)</option>
-            <option value="HRK">Croatian Kuna (HRK)</option>
-            <option value="CHF">Swiss Franc (CHF)</option>
-            <option value="GBP">British Pound (GBP)</option>
+        <div class="homey-form-group">
+          <label class="homey-form-label" for="currency_code">Currency</label>
+          <input class="homey-form-input" id="currency_code" type="text" placeholder="Automatic" value="" />
+          <p class="homey-form-helper" id="currency_auto_status">Leave empty for automatic (from your home's country). Use a 3-letter code (e.g., NOK, SEK, EUR) to override.</p>
+        </div>
+        <div class="homey-form-group">
+          <label class="homey-form-checkbox">
+            <input type="checkbox" id="use_weather_data" checked />
+            <span>Use weather forecast (Met.no)</span>
+          </label>
+          <div class="homey-form-row">
+            <div class="homey-form-col">
+              <label class="homey-form-label" for="latitude">Latitude</label>
+              <input class="homey-form-input" id="latitude" type="number" step="0.000001" placeholder="Automatic" />
+            </div>
+            <div class="homey-form-col">
+              <label class="homey-form-label" for="longitude">Longitude</label>
+              <input class="homey-form-input" id="longitude" type="number" step="0.000001" placeholder="Automatic" />
+            </div>
+          </div>
+          <button id="detect-location" class="homey-button-secondary">Use this device's location</button>
+          <p class="homey-form-helper" id="location_auto_status">Leave empty to use the location set in Homey.</p>
+          <p id="weather_location_warning" class="homey-form-helper" style="display:none;color:#b00;">Weather is enabled but no location is known. Set a location in Homey or enter coordinates here.</p>
+        </div>
+      </details>
+
+      <details class="homey-form-group" id="other_advanced_group">
+        <summary class="homey-form-label">Power meter and logging</summary>
+        <div class="homey-form-group">
+          <label class="homey-form-label" for="house_meter_device_id">House power meter</label>
+          <select class="homey-form-input" id="house_meter_device_id">
+            <option value="">Automatic</option>
+            <option value="none">None</option>
           </select>
-          <p class="homey-form-helper">Only used for your own table; the built-in values are in EUR and converted automatically.</p>
+          <p class="homey-form-helper" id="house_meter_help">Your whole-home meter (Tibber Pulse, P1 reader). The app measures the compressor's real power from the jumps in house power when it starts and stops.</p>
+        </div>
+        <div class="homey-form-group">
+          <label class="homey-form-label" for="log_level">Log level</label>
+          <select class="homey-form-input" id="log_level">
+            <option value="0">Debug (Verbose)</option>
+            <option value="1" selected>Info (Normal)</option>
+            <option value="2">Warning (Minimal)</option>
+            <option value="3">Error (Only Errors)</option>
+          </select>
         </div>
       </details>
 
-      <div class="homey-form-group">
-        <label class="homey-form-label" for="house_meter_device_id">House power meter</label>
-        <select class="homey-form-input" id="house_meter_device_id">
-          <option value="">Automatic</option>
-          <option value="none">None</option>
-        </select>
-        <p class="homey-form-helper" id="house_meter_help">Your whole-home meter (Tibber Pulse, P1 reader). The app measures the compressor's real power from the jumps in house power when it starts and stops.</p>
-      </div>
-
-      <div class="homey-form-group">
-        <label class="homey-form-label" for="log_level">Log Level</label>
-        <select class="homey-form-input" id="log_level">
-          <option value="0">Debug (Verbose)</option>
-          <option value="1" selected>Info (Normal)</option>
-          <option value="2">Warning (Minimal)</option>
-          <option value="3">Error (Only Errors)</option>
-        </select>
-      </div>
     </details>
 
     <details class="homey-form-fieldset" id="diagnostics_fieldset">
