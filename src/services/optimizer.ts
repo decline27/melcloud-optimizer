@@ -44,12 +44,12 @@ import { applySetpointConstraints } from '../util/setpoint-constraints';
 import { SettingsAccessor } from '../util/settings-accessor';
 import { isNightHour } from '../util/night-setback';
 import { AdaptiveParametersLearner, LearnedControlParameters } from './adaptive-parameters';
-import { COMFORT_CONSTANTS } from '../constants';
+import { COMFORT_CONSTANTS, PRICE_SHIFT_CONSTANTS } from '../constants';
 import { resolvePriceThresholds } from './price-classifier';
 import { isRoomTargetMode, describeZoneMode, isThermostatChangeInert, getZoneOperationalState, ZoneOperationMode } from '../util/zone-mode';
 import { decideFlowBoost, parseFlowBoostState, flowBoostCost, FlowBoostDecision, FlowBoostCost } from './flow-boost';
 import { readRunPriceLedger, summarizeEnergyWindow, HourMode } from '../util/run-price-ledger';
-import { appendJournalEvent, JournalEvent } from '../util/heating-journal';
+import { appendJournalEvent, learnedCoastHours, readJournalEvents, JournalEvent } from '../util/heating-journal';
 import { parseShadowCurveModel, stepShadowCurve } from './shadow-curve';
 import { classifyPriceWindow, coastFloorC, decideCoast, PRICE_COAST_STATE_KEY, parseCoastState, CoastDecision, CoastState, PriceWindow } from './price-shift';
 
@@ -2744,12 +2744,17 @@ export class Optimizer {
     if (!this.settingsLoader) return undefined;
     try {
       const shift = this.settingsLoader.loadPriceShiftSettings();
+      const coastHours = this.homey
+        ? learnedCoastHours(readJournalEvents(this.homey.settings), PRICE_SHIFT_CONSTANTS.DEFAULT_COAST_HOURS, PRICE_SHIFT_CONSTANTS.COAST_HOURS_SAMPLES)
+        : PRICE_SHIFT_CONSTANTS.DEFAULT_COAST_HOURS;
       const window = classifyPriceWindow(inputs.priceData.prices ?? [], Date.now(), {
         horizonHours: shift.horizonHours,
         cheapShare: shift.cheapShare,
         gridFee: this.getGridFee(),
         preheatMinRatio: shift.preheatMinRatio,
-        preheatMaxHours: shift.preheatMaxHours
+        preheatMaxHours: shift.preheatMaxHours,
+        coastHours,
+        coastRecoveryHours: shift.coastRecoveryHours
       });
       if (shift.coastEnabled || shift.preheatEnabled) {
         logger('price_shift.window', {
@@ -2760,6 +2765,10 @@ export class Optimizer {
           expensiveAtOrAbove: window.expensiveAtOrAbove,
           peakRatio: window.peakRatio,
           coastWorth: window.coastWorth,
+          coastHours,
+          coastWindowPrice: window.coastWindowPrice ?? null,
+          coastBetterLaterMs: window.coastBetterLaterMs ?? null,
+          coastBetterLaterPrice: window.coastBetterLaterPrice ?? null,
           preheatWorth: window.preheatWorth,
           preheatHold: window.preheatHold,
           hoursToExpensive: window.hoursToExpensive

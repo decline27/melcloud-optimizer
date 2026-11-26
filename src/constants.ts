@@ -239,6 +239,20 @@ export const PRICE_SHIFT_CONSTANTS = {
      * last setpoint write: the owner's rule is at most one setpoint change per hour.
      */
     COAST_GUARD_MIN_GAP_MINUTES: 60,
+    /**
+     * Hours the room needs to recover after a coast before another coast can start, so a coast
+     * waits for a dearer window starting within (coast length + this). Live 2026-11-25: the room
+     * was back to its pre-coast reading about 1.7 h after the coast ended.
+     */
+    DEFAULT_COAST_RECOVERY_HOURS: 2,
+    /**
+     * How long a coast lasts until the room has fallen the coast drop, hours, before the journal
+     * has any coast that ended that way. Live 2026-11-25: 3.3 h for 0.5 °C at about 1.5 °C outdoor.
+     * A learning default, not a preference: replaced by the median of recent coasts.
+     */
+    DEFAULT_COAST_HOURS: 3,
+    /** Recent drop-ended coasts the learned coast length is the median of. */
+    COAST_HOURS_SAMPLES: 10,
 };
 
 export const OPTIMIZATION_CONSTANTS = {

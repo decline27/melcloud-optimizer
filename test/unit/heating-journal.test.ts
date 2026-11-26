@@ -2,6 +2,7 @@ import {
   appendDailyRecord,
   appendJournalEvent,
   buildDailyRecord,
+  learnedCoastHours,
   readDailyRecords,
   readJournalEvents,
   DailyRecord
@@ -102,6 +103,21 @@ describe('appendJournalEvent', () => {
     expect(readJournalEvents(s).map(e => e.reason)).toEqual(['new']);
     for (let i = 0; i < c.MAX_EVENTS + 10; i++) appendJournalEvent(s, { atMs: now + i, type: 'boost_start', reason: String(i) });
     expect(readJournalEvents(s)).toHaveLength(c.MAX_EVENTS);
+  });
+});
+
+describe('learnedCoastHours', () => {
+  const end = (hours: number, reason = 'Room fell 20.5 -> 20.0°C while coasting') =>
+    ({ atMs: DAY0, type: 'coast_end' as const, hours, reason });
+  it('is the median of recent coasts that ended on the room drop, and the fallback without one', () => {
+    expect(learnedCoastHours([], 3, 10)).toBe(3);
+    // Price- or mode-ended coasts say nothing about how long the room lasts.
+    expect(learnedCoastHours([end(1, 'Expensive hours over (normal hour)')], 3, 10)).toBe(3);
+    expect(learnedCoastHours([end(3.3), end(2.5), end(4.1)], 3, 10)).toBe(3.3);
+    expect(learnedCoastHours([end(2), end(4)], 3, 10)).toBe(3);
+    // Only the newest samples, and clamped to 1-8 h.
+    expect(learnedCoastHours([end(8), end(2), end(2)], 3, 2)).toBe(2);
+    expect(learnedCoastHours([end(12)], 3, 10)).toBe(8);
   });
 });
 

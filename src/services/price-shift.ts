@@ -37,7 +37,7 @@
  * Pure: no I/O. The optimizer persists the state and performs the writes.
  */
 
-import { analysePriceSpread } from '../util/price-spread';
+import { analysePriceSpread, DEFAULT_MIN_ABSOLUTE_SPREAD } from '../util/price-spread';
 import { ZoneOperationMode } from '../util/zone-mode';
 
 export interface PriceShiftSettings {
@@ -49,6 +49,8 @@ export interface PriceShiftSettings {
   horizonHours: number;
   /** Largest setpoint move of one coast write (start or end), °C. */
   coastStepC: number;
+  /** Hours the room needs after a coast before another can start (peak aiming). */
+  coastRecoveryHours: number;
   /** End the coast once the room has fallen this far since it started, °C. */
   coastDropC: number;
   /** Preheat aims this far above the middle of the comfort band (never above its top), °C. */
@@ -81,6 +83,15 @@ export interface PriceWindow {
   hoursToExpensive: number | null;
   /** Expensive now and the spread is large enough to be worth retiming. */
   coastWorth: boolean;
+  /**
+   * Start of a later coast window (same length as a coast lasts) that saves at least the
+   * retiming threshold more than one starting now, close enough that a coast now would leave the
+   * room too low for it. Null when none: a coast now is as good as it gets. Optional in fixtures.
+   */
+  coastBetterLaterMs?: number | null;
+  /** Mean price of the coast window starting now, and of the better later one. */
+  coastWindowPrice?: number | null;
+  coastBetterLaterPrice?: number | null;
   /** Start a preheat: a peak ahead, now among the cheapest hours left before it, and the ratio pays. */
   preheatWorth: boolean;
   /** Keep a running preheat: a peak ahead, the ratio still pays, and this hour is not expensive. */
@@ -102,7 +113,13 @@ function hourStart(ms: number): number {
 export function classifyPriceWindow(
   prices: HourPrice[],
   nowMs: number,
-  options: { horizonHours: number; cheapShare: number; gridFee: number; preheatMinRatio: number; preheatMaxHours?: number }
+  options: {
+    horizonHours: number; cheapShare: number; gridFee: number; preheatMinRatio: number; preheatMaxHours?: number;
+    /** How long a coast lasts, hours (learned from the journal). Without it no peak aiming. */
+    coastHours?: number;
+    /** How long the room needs to recover after a coast, hours. */
+    coastRecoveryHours?: number;
+  }
 ): PriceWindow {
   const nowHour = hourStart(nowMs);
   const fromMs = nowHour - options.horizonHours * HOUR_MS;
@@ -126,6 +143,9 @@ export function classifyPriceWindow(
     peakRatio: null,
     hoursToExpensive: null,
     coastWorth: false,
+    coastBetterLaterMs: null,
+    coastWindowPrice: null,
+    coastBetterLaterPrice: null,
     preheatWorth: false,
     preheatHold: false,
     reason
@@ -159,6 +179,46 @@ export function classifyPriceWindow(
     : null;
   const spread = analysePriceSpread([...byHour.values()].map(price => ({ price })), { fixedAdderPerKwh: fee });
   const coastWorth = isExpensive && spread.worthRetiming;
+
+  // Peak aiming: a coast spends the room's stored heat for about `coastHours`, then the room needs
+  // `coastRecoveryHours` before another coast can start. A later window that starts inside that
+  // span competes for the same heat, so a coast now waits for it when it saves at least the
+  // retiming threshold more per kWh (adders cancel in a difference). Only fully priced windows
+  // compete; the window starting now may run past the known prices.
+  let coastBetterLaterMs: number | null = null;
+  let coastWindowPrice: number | null = null;
+  let coastBetterLaterPrice: number | null = null;
+  const coastLen = Number.isFinite(options.coastHours) ? Math.max(1, Math.round(options.coastHours as number)) : 0;
+  if (isExpensive && coastLen > 0) {
+    const windowMean = (start: number, full: boolean): number | null => {
+      let sum = 0;
+      let n = 0;
+      for (let i = 0; i < coastLen; i++) {
+        const p = byHour.get(start + i * HOUR_MS);
+        if (p === undefined) {
+          if (full) return null;
+          continue;
+        }
+        sum += p;
+        n += 1;
+      }
+      return n > 0 ? sum / n : null;
+    };
+    coastWindowPrice = windowMean(nowHour, false);
+    const reach = coastLen + Math.max(0, Number.isFinite(options.coastRecoveryHours) ? (options.coastRecoveryHours as number) : 0);
+    if (coastWindowPrice !== null) {
+      for (let k = 1; k <= Math.floor(reach); k++) {
+        const start = nowHour + k * HOUR_MS;
+        const mean = windowMean(start, true);
+        if (mean === null) continue;
+        if (mean - coastWindowPrice >= DEFAULT_MIN_ABSOLUTE_SPREAD - 1e-9 &&
+          (coastBetterLaterPrice === null || mean > coastBetterLaterPrice)) {
+          coastBetterLaterPrice = mean;
+          coastBetterLaterMs = start;
+        }
+      }
+    }
+  }
 
   let firstExpensive: number | null = null;
   for (const [h, price] of byHour) {
@@ -208,6 +268,9 @@ export function classifyPriceWindow(
     peakRatio,
     hoursToExpensive,
     coastWorth,
+    coastBetterLaterMs,
+    coastWindowPrice,
+    coastBetterLaterPrice,
     preheatWorth,
     preheatHold,
     reason
@@ -302,6 +365,8 @@ export function coastReachedEnd(state: CoastState, roomC: number | null, coastDr
   return roomC <= state.startRoomC - coastDropC + EPS;
 }
 
+const fmtP = (v: number | null | undefined) => (v === null || v === undefined ? '?' : v.toFixed(2));
+
 export function decideCoast(input: CoastInput, previous: CoastState, settings: PriceShiftSettings): CoastDecision {
   const { roomC, window } = input;
   const fmt = (v: number) => v.toFixed(1);
@@ -352,6 +417,14 @@ export function decideCoast(input: CoastInput, previous: CoastState, settings: P
   if (input.boostActive) return { action: 'none', reason: 'Flow boost running', state: idle };
   if (!window.isExpensive) return { action: 'none', reason: `Not an expensive hour (${window.reason})`, state: idle };
   if (!window.coastWorth) return { action: 'none', reason: 'Expensive hour, but the price spread is too small to matter', state: idle };
+  if (window.coastBetterLaterMs !== null && window.coastBetterLaterMs !== undefined) {
+    const at = new Date(window.coastBetterLaterMs).toISOString().slice(11, 16);
+    return {
+      action: 'none',
+      reason: `Expensive hour, but a coast from ${at} UTC saves more (mean ${fmtP(window.coastBetterLaterPrice)} vs ${fmtP(window.coastWindowPrice)} now); waiting for it`,
+      state: idle
+    };
+  }
   // Room guard (owner's choice 2026-11-26): the coast ends once the room has fallen coastDropC,
   // so it may only start where that end is still at or above the comfort minimum. The target
   // itself may sit up to the stop margin below the minimum: in Curve mode it is an on/off gate,

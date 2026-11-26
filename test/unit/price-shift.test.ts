@@ -27,6 +27,7 @@ const settings: PriceShiftSettings = {
   cheapShare: 0.3,
   horizonHours: 12,
   coastStepC: 3,
+  coastRecoveryHours: 2,
   coastDropC: 0.5,
   preheatLiftC: 1,
   preheatMinRatio: 1.25,
@@ -173,6 +174,39 @@ describe('decideCoast: starting', () => {
     expect(decideCoast(coastInput({ boostActive: true }), INITIAL_COAST_STATE, settings).action).toBe('none');
     expect(decideCoast(coastInput({ window: window({ isExpensive: false, coastWorth: false }) }), INITIAL_COAST_STATE, settings).action).toBe('none');
     expect(decideCoast(coastInput({ window: window({ coastWorth: false }) }), INITIAL_COAST_STATE, settings).action).toBe('none');
+  });
+});
+
+describe('classifyPriceWindow: coast peak aiming', () => {
+  // Live 2026-11-26 (local UTC+1, hours 00-21): morning 4.9, the afternoon peak 16-18 at 5.4-5.6.
+  const local = [3.007, 3.022, 2.963, 2.916, 2.964, 3.068, 3.544, 4.489, 4.86, 4.884, 4.771, 4.706, 4.74, 4.87,
+    4.949, 5.31, 5.5, 5.584, 5.404, 5.26, 4.64, 4.3];
+  const day = local.map((price, i) => ({ time: new Date(Date.UTC(2026, 10, 25, 23 + i)).toISOString(), price }));
+  const atLocal = (h: number) => Date.UTC(2026, 10, 25, 23 + h, 1);
+  const aim = { ...opts, gridFee: 1.04, coastHours: 3, coastRecoveryHours: 2 };
+
+  it('waits through the morning and the start of the afternoon for the dearest three hours', () => {
+    const morning = classifyPriceWindow(day, atLocal(9), aim);
+    expect(morning.isExpensive).toBe(true);
+    expect(morning.coastBetterLaterMs).toBe(Date.UTC(2026, 10, 26, 13)); // 14 local: 14-17 beats 09-12
+    const early = classifyPriceWindow(day, atLocal(14), aim);
+    expect(early.coastBetterLaterMs).toBe(Date.UTC(2026, 10, 26, 15)); // 16 local: 16-19
+    // 15 local: 15-18 is within 0.05 of 16-19, so this is the coast.
+    const go = classifyPriceWindow(day, atLocal(15), aim);
+    expect(go.isExpensive).toBe(true);
+    expect(go.coastBetterLaterMs).toBeNull();
+    expect(decideCoast(coastInput({ window: go }), INITIAL_COAST_STATE, settings).action).toBe('start');
+    const wait = decideCoast(coastInput({ window: early }), INITIAL_COAST_STATE, settings);
+    expect(wait.action).toBe('none');
+    expect(wait.reason).toContain('waiting for it');
+  });
+
+  it('only compares windows that start before the room could recover, and needs a coast length', () => {
+    // No recovery time: only windows starting within 3 h compete. 12-15 (4.85) beats 09-12 (4.79)
+    // by more than 0.05; the dearer afternoon is out of reach.
+    const shortReach = classifyPriceWindow(day, atLocal(9), { ...aim, coastRecoveryHours: 0 });
+    expect(shortReach.coastBetterLaterMs).toBe(Date.UTC(2026, 10, 26, 11));
+    expect(classifyPriceWindow(day, atLocal(9), opts).coastBetterLaterMs).toBeNull();
   });
 });
 

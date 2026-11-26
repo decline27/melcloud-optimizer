@@ -258,6 +258,7 @@ export class SettingsLoader {
             cheapShare: this.getNumber('preheat_cheap_percentile', PRICE_CONSTANTS.DEFAULT_CHEAP_PERCENTILE, { min: 0.05, max: 0.5 }),
             horizonHours: this.getNumber('preheat_horizon_hours', d.DEFAULT_HORIZON_HOURS, { min: 4, max: 24 }),
             coastStepC: this.getNumber('price_shift_coast_step_c', d.DEFAULT_COAST_STEP_C, { min: 1, max: 6 }),
+            coastRecoveryHours: this.getNumber('price_shift_coast_recovery_hours', d.DEFAULT_COAST_RECOVERY_HOURS, { min: 0, max: 8 }),
             coastDropC: this.getNumber('price_shift_coast_drop_c', d.DEFAULT_COAST_DROP_C, { min: 0.5, max: 2 }),
             preheatLiftC: this.getNumber('price_shift_preheat_lift_c', d.DEFAULT_PREHEAT_LIFT_C, { min: 0.5, max: 2 }),
             preheatMinRatio: this.getNumber('price_shift_preheat_min_ratio', d.DEFAULT_PREHEAT_MIN_RATIO, { min: 1, max: 2 }),

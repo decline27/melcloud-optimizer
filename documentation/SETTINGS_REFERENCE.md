@@ -140,6 +140,7 @@ state is kept in `price_coast_state` (not user-facing).
 | `price_shift_coast_enabled` | false | bool | Pause heating in expensive hours when the room is at least `price_shift_coast_drop_c` above the comfort minimum |
 | `price_shift_coast_step_c` | 3 | 1-6°C | Largest move of the one write that starts a coast and the one that ends it (replaces `temp_step_max` for those two writes only) |
 | `price_shift_coast_drop_c` | 0.5 | 0.5-2°C | The coast ends once the room has fallen this much since it started |
+| `price_shift_coast_recovery_hours` | 2 | 0-8 h | Peak aiming: a coast does not start when a coast window starting within (learned coast length + this) has a mean price at least 0.05/kWh higher |
 | `price_shift_preheat_enabled` | false | bool | Run a flow boost in cheap hours before a peak (works with `flow_boost_enabled` on or off) |
 | `price_shift_preheat_lift_c` | 1 | 0.5-2°C | Preheat aims this far above the middle of the comfort band, never above its top |
 | `price_shift_preheat_min_ratio` | 1.25 | 1-2 | Delivered price ratio, peak to now, needed before preheating |
@@ -155,6 +156,13 @@ if one write can get there. Ends (target back to the value it replaced, within t
 the hours stop being expensive, the room has dropped `price_shift_coast_drop_c`, the mode changes,
 or a boost starts. If the zone is still heating a run later, the coast is abandoned and not
 retried until the expensive stretch ends.
+
+Peak aiming: a coast lasts about as long as recent coasts that ended on the room drop (median of
+the last 10 in the journal, 3 h until there is one). It spends the room's stored heat, and the room
+then needs `price_shift_coast_recovery_hours` before another coast can start, so a coast does not
+start when a fully priced window of that length, starting within (coast length + recovery), has a
+mean price at least the retiming threshold (0.05/kWh) higher. Live 2026-11-26: without this the
+coast would start at 09:00 (4.9) and use up the room before the 16-19 peak (5.4-5.6).
 
 Guards for a target below the minimum: the 5-minute poll runs the optimizer as soon as the room
 has fallen the drop (at least 60 min after the last setpoint write, so at most one change an hour),

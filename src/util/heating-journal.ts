@@ -200,6 +200,23 @@ export interface JournalEvent {
   reason: string;
 }
 
+/**
+ * How long a coast lasts until the room has fallen its drop: the median of the most recent
+ * coasts that ended that way (not for price, mode or a failure), clamped to 1-8 h. The fallback
+ * until there is one. Learned, so it follows the house; outdoor temperature is not modelled.
+ */
+export function learnedCoastHours(events: JournalEvent[], fallbackHours: number, samples: number): number {
+  const hours = events
+    .filter(e => e.type === 'coast_end' && /^Room fell/.test(e.reason) && typeof e.hours === 'number' && e.hours > 0)
+    .slice(-Math.max(1, samples))
+    .map(e => e.hours as number)
+    .sort((a, b) => a - b);
+  if (hours.length === 0) return fallbackHours;
+  const mid = Math.floor(hours.length / 2);
+  const median = hours.length % 2 ? hours[mid] : (hours[mid - 1] + hours[mid]) / 2;
+  return Math.min(8, Math.max(1, median));
+}
+
 export function readJournalEvents(settings: SettingsLike): JournalEvent[] {
   const raw = settings.get(HEATING_JOURNAL_EVENTS_KEY);
   return Array.isArray(raw) ? raw.filter(e => e && typeof e.atMs === 'number' && typeof e.type === 'string') : [];
