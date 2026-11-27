@@ -13,7 +13,7 @@
  * Both lists are capped by count and age (HEATING_JOURNAL_CONSTANTS).
  */
 
-import { HEATING_JOURNAL_CONSTANTS } from '../constants';
+import { COMPRESSOR_WATCH_CONSTANTS, HEATING_JOURNAL_CONSTANTS } from '../constants';
 import { HourMode, LedgerHour, RunPriceLedger, RunPriceSavings } from './run-price-ledger';
 
 const HOUR_MS = 3600000;
@@ -54,6 +54,13 @@ export interface DailyRecord {
   outdoorMeanC: number | null;
   /** Hours whose mean room temperature was below that hour's comfort minimum. */
   hoursBelowComfortMin: number;
+  /**
+   * Compressor starts counted from the polls, and in which app mode they fell; null on a day
+   * before starts were tracked. `startsTrackedHours` says how much of the day was covered.
+   */
+  compressorStarts?: number | null;
+  startsByMode?: Record<HourMode | 'unknown', number> | null;
+  startsTrackedHours?: number;
   /** The measured-savings comparison against a normal pump, when it could be computed. */
   savings: {
     paidPrice: number;
@@ -96,6 +103,9 @@ export function buildDailyRecord(
   let outdoorCount = 0;
   let belowMin = 0;
   let withMode = 0;
+  let starts = 0;
+  let startsHours = 0;
+  const startsByMode = Object.fromEntries(MODES.map(m => [m, 0])) as Record<HourMode | 'unknown', number>;
 
   for (const h of hours) {
     const mode: HourMode | 'unknown' = h.mode ?? 'unknown';
@@ -109,6 +119,11 @@ export function buildDailyRecord(
       pricedKWh += kWh;
       priceSum += h.price as number;
       priceCount += 1;
+    }
+    if (typeof h.starts === 'number') {
+      starts += h.starts;
+      startsHours += 1;
+      startsByMode[mode] += h.starts;
     }
     byMode[mode].hours += 1;
     byMode[mode].energyKWh += kWh;
@@ -141,6 +156,9 @@ export function buildDailyRecord(
     roomMinC: roomMin === null ? null : round(roomMin),
     outdoorMeanC: outdoorCount > 0 ? round(outdoorSum / outdoorCount) : null,
     hoursBelowComfortMin: belowMin,
+    compressorStarts: startsHours > 0 ? starts : null,
+    startsByMode: startsHours > 0 ? startsByMode : null,
+    startsTrackedHours: startsHours,
     savings: savings
       ? {
         paidPrice: round(savings.paidPrice, 4),
@@ -173,7 +191,80 @@ export function appendDailyRecord(settings: SettingsLike, record: DailyRecord): 
   return true;
 }
 
+export interface CompressorWatchSettings {
+  enabled: boolean;
+  /** Never warn below this many starts in a day. */
+  minStarts: number;
+  /** Warn at this many times the usual starts. */
+  ratio: number;
+}
+
+export interface CompressorStartsAlert {
+  date: string;
+  starts: number;
+  /** Median of the earlier days; null while there are too few of them. */
+  usualStarts: number | null;
+  outdoorMeanC: number | null;
+  usualOutdoorC: number | null;
+  /** Share of the day's starts in hours the app was coasting, preheating or boosting, 0-1. */
+  appShiftShare: number;
+  message: string;
+}
+
+const median = (values: number[]): number => {
+  const v = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(v.length / 2);
+  return v.length % 2 ? v[mid] : (v[mid - 1] + v[mid]) / 2;
+};
+
+const tracked = (d: DailyRecord): boolean =>
+  typeof d.compressorStarts === 'number' && (d.startsTrackedHours ?? 0) >= COMPRESSOR_WATCH_CONSTANTS.MIN_TRACKED_HOURS;
+
+/**
+ * The daily compressor watch. Looks at the newest record in `days` (just written) and warns when
+ * its starts reached both the minimum and, once enough earlier days exist, `ratio` times their
+ * median. The message says whether the starts fell in hours the app was shifting heat (its own
+ * doing) or in normal hours (weather or the curve), and how the outdoor temperature compared.
+ */
+export function checkCompressorStarts(days: DailyRecord[], settings: CompressorWatchSettings): CompressorStartsAlert | null {
+  if (!settings.enabled || days.length === 0) return null;
+  const sorted = [...days].sort((a, b) => a.date.localeCompare(b.date));
+  const day = sorted[sorted.length - 1];
+  if (!tracked(day)) return null;
+  const starts = day.compressorStarts as number;
+  if (starts < settings.minStarts) return null;
+
+  const c = COMPRESSOR_WATCH_CONSTANTS;
+  const earlier = sorted.slice(0, -1).filter(tracked).slice(-c.BASELINE_DAYS);
+  const usualStarts = earlier.length >= c.MIN_BASELINE_DAYS ? median(earlier.map(d => d.compressorStarts as number)) : null;
+  if (usualStarts !== null && starts < settings.ratio * usualStarts) return null;
+
+  const outdoors = earlier.map(d => d.outdoorMeanC).filter((v): v is number => typeof v === 'number');
+  const usualOutdoorC = usualStarts !== null && outdoors.length > 0 ? round(median(outdoors), 1) : null;
+  const byMode = day.startsByMode ?? null;
+  const shifted = byMode ? byMode.coast + byMode.preheat + byMode.boost : 0;
+  const appShiftShare = starts > 0 ? shifted / starts : 0;
+
+  const usualText = usualStarts !== null ? ` (usual ${round(usualStarts, 1)} a day)` : '';
+  const outdoorText = day.outdoorMeanC === null || day.outdoorMeanC === undefined
+    ? ''
+    : ` Outdoor mean ${round(day.outdoorMeanC, 1)}°C${usualOutdoorC !== null ? ` (usual ${usualOutdoorC}°C)` : ''}.`;
+  const causeText = appShiftShare > 0.5
+    ? ` Most starts (${shifted}) fell in hours the app was pausing or boosting, so its price shifting is the likely cause.`
+    : ` Most starts fell in normal hours (${shifted} while the app was pausing or boosting), so the weather or the heating curve is the likely cause, not the app's changes.`;
+  return {
+    date: day.date,
+    starts,
+    usualStarts,
+    outdoorMeanC: day.outdoorMeanC ?? null,
+    usualOutdoorC,
+    appShiftShare: round(appShiftShare),
+    message: `Compressor started ${starts} times on ${day.date}${usualText}.${outdoorText}${causeText}`
+  };
+}
+
 export type JournalEventType =
+  | 'compressor_starts_high'
   | 'coast_start'
   | 'coast_end'
   | 'coast_failed'

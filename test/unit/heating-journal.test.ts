@@ -2,6 +2,7 @@ import {
   appendDailyRecord,
   appendJournalEvent,
   buildDailyRecord,
+  checkCompressorStarts,
   learnedCoastHours,
   readDailyRecords,
   readJournalEvents,
@@ -131,5 +132,76 @@ describe('ledger hour mode', () => {
     expect(readRunPriceLedger(s).hours[String(DAY0)].mode).toBe('coast');
     recordHourPrice(s, DAY0 + 48 * HOUR, 3, 21, 19, 'none');
     expect(readRunPriceLedger(s).hours[String(DAY0)]).toBeUndefined();
+  });
+});
+
+describe('compressor starts', () => {
+  const MIN = 60000;
+
+  it('are counted per hour from consecutive frequency polls, across the hour boundary, not across a long gap', () => {
+    const settings = store();
+    const at = (h: number, m: number) => DAY0 + h * HOUR + m * MIN;
+    // 10:50 off, 10:55 on (start), 11:00 off, 11:05 on (start across the boundary), 11:10 on.
+    recordRunSample(settings, at(10, 50), false, null, null, null, undefined, true);
+    recordRunSample(settings, at(10, 55), true, null, null, null, undefined, true);
+    recordRunSample(settings, at(11, 0), false, null, null, null, undefined, true);
+    recordRunSample(settings, at(11, 5), true, null, null, null, undefined, true);
+    recordRunSample(settings, at(11, 10), true, null, null, null, undefined, true);
+    // 11:15 off, then a 40-minute gap (restart): the next "on" is not a known start.
+    recordRunSample(settings, at(11, 15), false, null, null, null, undefined, true);
+    recordRunSample(settings, at(11, 55), true, null, null, null, undefined, true);
+    // A poll without a frequency reading counts nothing.
+    recordRunSample(settings, at(12, 0), true);
+    const hours = readRunPriceLedger(settings).hours;
+    expect(hours[String(DAY0 + 10 * HOUR)].starts).toBe(1);
+    expect(hours[String(DAY0 + 11 * HOUR)].starts).toBe(1);
+    expect(hours[String(DAY0 + 12 * HOUR)].starts).toBeUndefined();
+  });
+
+  it('are summed into the daily record by app mode, and null on an untracked day', () => {
+    const ledger: RunPriceLedger = { hours: {} };
+    for (let h = 0; h < 24; h++) {
+      ledger.hours[String(DAY0 + h * HOUR)] = hour({ mode: h >= 15 && h < 18 ? 'coast' : 'none', starts: h >= 15 && h < 18 ? 0 : 1 });
+    }
+    const r = buildDailyRecord(ledger, DAY0, '2026-11-24', null)!;
+    expect(r.compressorStarts).toBe(21);
+    expect(r.startsByMode).toEqual({ none: 21, coast: 0, preheat: 0, boost: 0, unknown: 0 });
+    expect(r.startsTrackedHours).toBe(24);
+
+    const old: RunPriceLedger = { hours: { [String(DAY0)]: hour() } };
+    expect(buildDailyRecord(old, DAY0, '2026-11-24', null)!.compressorStarts).toBeNull();
+  });
+
+  const day = (date: string, starts: number | null, over: Partial<DailyRecord> = {}): DailyRecord => ({
+    date, hours: 24, hoursWithMode: 24, energyKWh: 24, cost: 100, paidPrice: 4, averagePrice: 4,
+    byMode: {} as any, roomMeanC: 20.5, roomMinC: 20, outdoorMeanC: 0, hoursBelowComfortMin: 0, savings: null,
+    compressorStarts: starts, startsTrackedHours: starts === null ? 0 : 24,
+    startsByMode: starts === null ? null : { none: starts, coast: 0, preheat: 0, boost: 0, unknown: 0 },
+    ...over
+  });
+  const on = { enabled: true, minStarts: 24, ratio: 2 };
+
+  it('warns at twice the usual and names the weather when the starts fell in normal hours', () => {
+    const days = [day('2026-11-23', 10), day('2026-11-24', 11), day('2026-11-25', 9), day('2026-11-26', 29, { outdoorMeanC: 2 })];
+    const alert = checkCompressorStarts(days, on)!;
+    expect(alert.starts).toBe(29);
+    expect(alert.usualStarts).toBe(10);
+    expect(alert.usualOutdoorC).toBe(0);
+    expect(alert.message).toContain('Compressor started 29 times on 2026-11-26 (usual 10 a day)');
+    expect(alert.message).toContain('weather or the heating curve');
+    // Below twice the usual, or below the minimum, or switched off: nothing.
+    expect(checkCompressorStarts([...days.slice(0, 3), day('2026-11-26', 19)], on)).toBeNull();
+    expect(checkCompressorStarts([...days.slice(0, 3), day('2026-11-26', 29)], { ...on, minStarts: 30 })).toBeNull();
+    expect(checkCompressorStarts(days, { ...on, enabled: false })).toBeNull();
+  });
+
+  it('blames the price shifting when most starts fell in its hours, and uses only the minimum without a usual', () => {
+    const shifted = day('2026-11-26', 30, { startsByMode: { none: 10, coast: 0, preheat: 12, boost: 8, unknown: 0 } });
+    const alert = checkCompressorStarts([day('2026-11-25', null), shifted], on)!;
+    expect(alert.usualStarts).toBeNull();
+    expect(alert.appShiftShare).toBeCloseTo(0.67, 2);
+    expect(alert.message).toContain('price shifting is the likely cause');
+    // A day tracked for only part of its hours (the day of an update) is not judged.
+    expect(checkCompressorStarts([day('2026-11-26', 30, { startsTrackedHours: 5 })], on)).toBeNull();
   });
 });

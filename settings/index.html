@@ -480,6 +480,14 @@
       </div>
 
       <div class="homey-form-group">
+        <label class="homey-form-checkbox">
+          <input type="checkbox" id="compressor_watch_enabled" checked />
+          <span>Warn when the compressor starts much more often than usual</span>
+        </label>
+        <p class="homey-form-helper">Checked once a day. The warning says whether the app's price shifting or the weather is the likely cause.</p>
+      </div>
+
+      <div class="homey-form-group">
         <label class="homey-form-label" for="timeline_verbosity">Timeline detail</label>
         <select class="homey-form-input" id="timeline_verbosity">
           <option value="minimal">Minimal - Daily savings + key actions</option>
@@ -729,6 +737,15 @@
             <option value="none">None</option>
           </select>
           <p class="homey-form-helper" id="house_meter_help">Your whole-home meter (Tibber Pulse, P1 reader). The app measures the compressor's real power from the jumps in house power when it starts and stops.</p>
+        </div>
+        <div class="homey-form-group">
+          <label class="homey-form-label" for="compressor_alert_min_starts">Compressor warning: at least (starts a day)</label>
+          <input class="homey-form-input" id="compressor_alert_min_starts" type="number" min="5" max="200" step="1" value="24" />
+        </div>
+        <div class="homey-form-group">
+          <label class="homey-form-label" for="compressor_alert_ratio">Compressor warning: times the usual</label>
+          <input class="homey-form-input" id="compressor_alert_ratio" type="number" min="1.2" max="5" step="0.1" value="2" />
+          <p class="homey-form-helper">Usual is the median of the last 7 days. Until there are 3 days, only the first limit applies.</p>
         </div>
         <div class="homey-form-group">
           <label class="homey-form-label" for="log_level">Log level</label>
@@ -1053,6 +1070,9 @@
         { key: 'price_shift_preheat_min_ratio', min: 1, max: 2, label: 'heat-ahead price ratio' },
         { key: 'price_shift_preheat_max_hours', min: 1, max: 8, label: 'heat-ahead hours' },
         { key: 'preheat_horizon_hours', min: 4, max: 24, label: 'price horizon' },
+        // Compressor start watch; ranges match loadCompressorWatchSettings.
+        { key: 'compressor_alert_min_starts', min: 5, max: 200, label: 'compressor warning starts' },
+        { key: 'compressor_alert_ratio', min: 1.2, max: 5, label: 'compressor warning ratio' },
       ];
       const autoSettings = (function () {
         const FIELDS = [
@@ -2253,6 +2273,8 @@
         ['price_shift_coast_enabled', 'price_shift_preheat_enabled'].forEach(function (key) {
           Homey.get(key, function (err, value) { const el = document.getElementById(key); if (!err && el) el.checked = value === true; });
         });
+        // On unless the user turned it off.
+        Homey.get("compressor_watch_enabled", function (err, value) { const el = document.getElementById("compressor_watch_enabled"); if (!err && el) el.checked = value !== false; });
         FLOW_BOOST_FIELDS.forEach(function (f) {
           Homey.get(f.key, function (err, value) { const el = document.getElementById(f.key); if (hasValidValue(err, value) && el) el.value = value; });
         });
@@ -2949,7 +2971,7 @@
           if (flowBoostEnabledElement) {
             Homey.set("flow_boost_enabled", flowBoostEnabledElement.checked, function (err) { if (err) console.error('Error saving flow_boost_enabled:', err); });
           }
-          ['price_shift_coast_enabled', 'price_shift_preheat_enabled'].forEach(function (key) {
+          ['price_shift_coast_enabled', 'price_shift_preheat_enabled', 'compressor_watch_enabled'].forEach(function (key) {
             const el = document.getElementById(key);
             if (el) Homey.set(key, el.checked, function (err) { if (err) console.error('Error saving ' + key + ':', err); });
           });

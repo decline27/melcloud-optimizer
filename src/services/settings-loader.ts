@@ -1,5 +1,5 @@
 import { HomeyLogger } from '../util/logger';
-import { COMFORT_CONSTANTS, PRICE_CONSTANTS, FLOW_BOOST_CONSTANTS, PRICE_SHIFT_CONSTANTS } from '../constants';
+import { COMFORT_CONSTANTS, COMPRESSOR_WATCH_CONSTANTS, PRICE_CONSTANTS, FLOW_BOOST_CONSTANTS, PRICE_SHIFT_CONSTANTS } from '../constants';
 import type { FlowBoostSettings } from './flow-boost';
 import type { PriceShiftSettings } from './price-shift';
 import { HomeyApp } from '../types';
@@ -54,6 +54,24 @@ export function gridFeeOnTopOfPrices(settings: SettingsReader): number {
     if (consumerMarkupInPrices(settings)) return 0;
     const gridFee = settings.get('grid_fee_per_kwh');
     return typeof gridFee === 'number' && Number.isFinite(gridFee) ? gridFee : 0;
+}
+
+/**
+ * The daily compressor start watch (heating-journal `checkCompressorStarts`). An out-of-range
+ * number falls back to its default, as in SettingsLoader.getNumber.
+ */
+export function loadCompressorWatchSettings(settings: SettingsReader): { enabled: boolean; minStarts: number; ratio: number } {
+    const d = COMPRESSOR_WATCH_CONSTANTS;
+    const num = (key: string, fallback: number, min: number, max: number): number => {
+        const v = settings.get(key);
+        return typeof v === 'number' && Number.isFinite(v) && v >= min && v <= max ? v : fallback;
+    };
+    const enabled = settings.get('compressor_watch_enabled');
+    return {
+        enabled: typeof enabled === 'boolean' ? enabled : d.DEFAULT_ENABLED,
+        minStarts: num('compressor_alert_min_starts', d.DEFAULT_ALERT_MIN_STARTS, 5, 200),
+        ratio: num('compressor_alert_ratio', d.DEFAULT_ALERT_RATIO, 1.2, 5),
+    };
 }
 
 /**

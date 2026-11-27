@@ -203,6 +203,24 @@ The shadow curve (`shadow_curve`, not user-facing) learns an app-side heating cu
 and only logs what it would set; it has no settings and never writes to the unit. It uses
 `flow_boost_max_flow_c` as its cap.
 
+### Compressor start watch
+
+Each poll with a compressor frequency reading adds to that hour's `starts` in the run-price ledger
+(off to on between two polls at most 15 minutes apart, so a lower bound). The daily journal record
+carries `compressorStarts`, `startsByMode` and `startsTrackedHours`. When the first run of a day
+writes yesterday's record, the app compares its starts with the median of up to 7 earlier tracked
+days and, if both limits are reached, writes a `compressor_starts_high` journal event and a Homey
+notification. The message says whether most starts fell in coast/preheat/boost hours (the app's
+price shifting) or in normal hours (weather or the curve), and gives the outdoor means.
+
+| Key | Default | Range | Meaning |
+|-----|---------|-------|---------|
+| `compressor_watch_enabled` | true | on/off | The daily check and its notification |
+| `compressor_alert_min_starts` | 24 | 5-200 | Never warn below this many starts in a day |
+| `compressor_alert_ratio` | 2 | 1.2-5 | Warn at this many times the usual (needs 3 earlier tracked days; until then only the minimum applies) |
+
+A day needs at least 20 tracked hours, so the day of an update is not judged.
+
 ---
 
 ## COP (Coefficient of Performance) Settings

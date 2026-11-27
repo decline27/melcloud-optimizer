@@ -1456,7 +1456,8 @@ module.exports = class BoilerDevice extends Homey.Device {
             // runs and defrost are not: their flow temperature says nothing about the house.
             getZoneOperationalState(deviceState, 'Zone1') === 'heating'
               ? { flowC: this.lastFlowC, compressorOn: running }
-              : null
+              : null,
+            compressorHz !== null
           );
         } catch (ledgerErr) {
           this.logger.error('Failed to record run sample', ledgerErr as Error);

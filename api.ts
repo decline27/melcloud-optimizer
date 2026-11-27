@@ -68,7 +68,7 @@ import { buildDecisionFromOptimization, buildPlaceholderDecision } from './src/u
 import { TimeZoneHelper, getTimeZoneName } from './src/util/time-zone-helper';
 import { COMFORT_CONSTANTS, OPTIMIZATION_CONSTANTS, PRICE_CONSTANTS } from './src/constants';
 import { LogLevel } from './src/util/logger';
-import { getPriceSource, gridFeeOnTopOfPrices } from './src/services/settings-loader';
+import { getPriceSource, gridFeeOnTopOfPrices, loadCompressorWatchSettings } from './src/services/settings-loader';
 import { CurrencyDetector } from './src/util/currency-detector';
 import { getHomeLocation } from './src/util/home-location';
 import { automaticZone } from './src/entsoe';
@@ -83,7 +83,7 @@ import {
   recordHourPrice,
   type RunPriceSavings
 } from './src/util/run-price-ledger';
-import { appendDailyRecord, buildDailyRecord } from './src/util/heating-journal';
+import { appendDailyRecord, appendJournalEvent, buildDailyRecord, checkCompressorStarts, readDailyRecords } from './src/util/heating-journal';
 
 
 
@@ -595,8 +595,20 @@ async function runHourlyOptimizerOnce({ homey }: ApiHandlerContext): Promise<any
           if (record && appendDailyRecord(homey.settings, record)) {
             homey.app.log('Heating journal: recorded ' + date, {
               energyKWh: record.energyKWh, cost: record.cost, paidPrice: record.paidPrice,
-              averagePrice: record.averagePrice, hoursWithMode: record.hoursWithMode
+              averagePrice: record.averagePrice, hoursWithMode: record.hoursWithMode,
+              compressorStarts: record.compressorStarts ?? null
             });
+            // The compressor start watch: once per recorded day, in the app, no outside monitor.
+            const alert = checkCompressorStarts(readDailyRecords(homey.settings), loadCompressorWatchSettings(homey.settings));
+            if (alert) {
+              homey.app.log('Compressor start watch: ' + alert.message);
+              appendJournalEvent(homey.settings, { atMs: nowMs, type: 'compressor_starts_high', reason: alert.message });
+              try {
+                await homey.notifications?.createNotification?.({ excerpt: alert.message });
+              } catch (notifyErr: any) {
+                homey.app.error('Compressor start watch notification failed:', notifyErr?.message || String(notifyErr));
+              }
+            }
           }
         } catch (journalErr: any) {
           homey.app.error('Heating journal failed:', journalErr?.message || String(journalErr));

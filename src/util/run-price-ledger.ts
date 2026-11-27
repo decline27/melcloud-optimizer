@@ -39,6 +39,8 @@
  * Storage is bounded: only the last LEDGER_RETENTION_HOURS hour buckets are kept.
  */
 
+import { COMPRESSOR_CYCLE_CONSTANTS } from '../constants';
+
 export const RUN_PRICE_LEDGER_SETTING = 'run_price_ledger';
 export const LEDGER_RETENTION_HOURS = 48;
 
@@ -108,6 +110,14 @@ export interface LedgerHour {
    * comfort boost. Absent means unknown (an hour before the journal existed, or a missed run).
    */
   mode?: HourMode;
+  /**
+   * Compressor starts (off -> on between two polls) in this hour, from the compressor frequency.
+   * Present once the hour was tracked; a lower bound, since a run shorter than a poll is missed.
+   */
+  starts?: number;
+  /** The last poll with a frequency reading in this hour: its time and whether it ran. */
+  lastSampleMs?: number;
+  lastOn?: 0 | 1;
 }
 
 export type HourMode = 'none' | 'coast' | 'preheat' | 'boost';
@@ -229,12 +239,23 @@ export function recordRunSample(
   indoorC?: number | null,
   outdoorC?: number | null,
   powerW?: number | null,
-  spaceHeating?: { flowC: number | null; compressorOn: boolean } | null
+  spaceHeating?: { flowC: number | null; compressorOn: boolean } | null,
+  /** True when `running` came from the compressor frequency: only then are starts counted. */
+  fromCompressorFrequency = false
 ): void {
   const ledger = readLedger(settings);
   const key = String(hourStartMs(nowMs));
   const hour = ledger.hours[key] ?? { run: 0, total: 0 };
   const next: LedgerHour = { ...hour, run: hour.run + (running ? 1 : 0), total: hour.total + 1 };
+  if (fromCompressorFrequency) {
+    // The previous frequency poll: earlier in this hour, else the end of the hour before.
+    const prev = hour.lastSampleMs !== undefined ? hour : ledger.hours[String(hourStartMs(nowMs) - HOUR_MS)];
+    const gapMs = prev?.lastSampleMs !== undefined ? nowMs - prev.lastSampleMs : Infinity;
+    const continuous = gapMs > 0 && gapMs <= COMPRESSOR_CYCLE_CONSTANTS.MAX_SAMPLE_GAP_MINUTES * 60000;
+    next.starts = (hour.starts ?? 0) + (continuous && prev?.lastOn === 0 && running ? 1 : 0);
+    next.lastSampleMs = nowMs;
+    next.lastOn = running ? 1 : 0;
+  }
   if (Number.isFinite(indoorC) && Number.isFinite(outdoorC)) {
     next.indoorSum = (hour.indoorSum ?? 0) + (indoorC as number);
     next.outdoorSum = (hour.outdoorSum ?? 0) + (outdoorC as number);

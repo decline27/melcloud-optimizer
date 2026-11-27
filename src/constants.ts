@@ -100,6 +100,26 @@ export const COMPRESSOR_CYCLE_CONSTANTS = {
 };
 
 /**
+ * Compressor start watch (src/util/heating-journal.ts `checkCompressorStarts`): once a day, when
+ * yesterday's record is written, compare its compressor starts with the days before. Live
+ * 2026-11-23..26 ran about 10 starts a day; 20-22 Nov and 27 Nov about 30, in milder weather.
+ * Starts are counted from the 5-minute polls, so they are a lower bound.
+ */
+export const COMPRESSOR_WATCH_CONSTANTS = {
+    DEFAULT_ENABLED: true,
+    /** Never warn below this many starts in a day. */
+    DEFAULT_ALERT_MIN_STARTS: 24,
+    /** Warn when the day had at least this many times the usual starts. */
+    DEFAULT_ALERT_RATIO: 2,
+    /** "Usual" is the median of up to this many earlier days. */
+    BASELINE_DAYS: 7,
+    /** Earlier days needed before there is a usual; until then only the minimum applies. */
+    MIN_BASELINE_DAYS: 3,
+    /** Hours of the day whose starts were tracked for the day to count. */
+    MIN_TRACKED_HOURS: 20,
+};
+
+/**
  * Compressor power from the house meter (Tibber Pulse, P1 reader and similar). Each time the
  * compressor starts or stops between two polls, the change in house power is one measurement
  * of the compressor's draw. Other loads switching at the same moment add noise in both
