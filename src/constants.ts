@@ -260,6 +260,8 @@ export const PRICE_SHIFT_CONSTANTS = {
      * was back to its pre-coast reading about 1.7 h after the coast ended.
      */
     DEFAULT_COAST_RECOVERY_HOURS: 2,
+    /** Least saving per kWh against the recovery hours for a coast to start (owner's yes 2026-11-28). */
+    DEFAULT_COAST_MIN_GAIN: 0.5,
     /**
      * How long a coast lasts until the room has fallen the coast drop, hours, before the journal
      * has any coast that ended that way. Live 2026-11-25: 3.3 h for 0.5 °C at about 1.5 °C outdoor.

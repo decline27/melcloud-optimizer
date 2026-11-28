@@ -111,7 +111,7 @@ Read fresh on every optimizer run. State is kept in `flow_boost_state` (not user
 | Setting Key | Default | Range | Description |
 |-------------|---------|-------|-------------|
 | `flow_boost_enabled` | false | bool | Allow the app to switch zone 1 from Curve to Flow mode for more heat |
-| `flow_boost_entry_deficit_c` | 1.5 | 0.5-5°C | Room below the reference by this much counts as a deficit. Reference = zone target, capped at the middle of the comfort band |
+| `flow_boost_entry_deficit_c` | 1.5 | 0.5-5°C | Room below the reference by this much counts as a deficit. Reference = zone target, capped at the middle of the comfort band. A room below the comfort minimum counts as a deficit whatever its size (2026-11-28) |
 | `flow_boost_entry_hours` | 2 | 1-12 h | The deficit must last this long, with the zone heating, before the boost starts |
 | `flow_boost_step_c` | 2 | 1-5°C | Water temperature added above the curve's measured flow on start, and per raise |
 | `flow_boost_max_flow_c` | 45 | 30-55°C | Highest water temperature the boost sets |
@@ -141,6 +141,7 @@ state is kept in `price_coast_state` (not user-facing).
 | `price_shift_coast_step_c` | 3 | 1-6°C | Largest move of the one write that starts a coast and the one that ends it (replaces `temp_step_max` for those two writes only) |
 | `price_shift_coast_drop_c` | 0.5 | 0.5-2°C | The coast ends once the room has fallen this much since it started |
 | `price_shift_coast_recovery_hours` | 2 | 0-8 h | Peak aiming: a coast does not start when a coast window starting within (learned coast length + this) has a mean price at least 0.05/kWh higher |
+| `price_shift_coast_min_gain` | 0.5 | 0-5 /kWh | A coast starts only when its window price minus the mean price of the recovery hours right after it (when the pump buys the heat back) is at least this. Unpriced recovery hours block the coast. 0 turns it off. Added 2026-11-28 after a 3.12 night coast saved 0.7 SEK and left the room below the minimum for hours |
 | `price_shift_preheat_enabled` | false | bool | Run a flow boost in cheap hours before a peak (works with `flow_boost_enabled` on or off) |
 | `price_shift_preheat_lift_c` | 1 | 0.5-2°C | Preheat aims this far above the middle of the comfort band, never above its top |
 | `price_shift_preheat_min_ratio` | 1.25 | 1-2 | Delivered price ratio, peak to now, needed before preheating |

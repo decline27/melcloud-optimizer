@@ -361,7 +361,10 @@ function decideComfortEntry(
   }
   const resting = previous.stalledUntilMs !== undefined && nowMs < previous.stalledUntilMs;
   const rest: FlowBoostState = resting ? { ...idle, stalledUntilMs: previous.stalledUntilMs } : idle;
-  if (deficitC < settings.entryDeficitC) {
+  // A room below the comfort minimum is a comfort failure whatever the deficit to the target:
+  // with a 20.5-22 band the deficit rule alone waited for 19.75 (live 2026-11-28, room 20.0 for
+  // hours after a night coast while the curve could not win the heat back).
+  if (deficitC < settings.entryDeficitC && !belowComfortMin) {
     return { action: 'none', reason: `Room ${fmt(roomC)}°C within ${settings.entryDeficitC}°C of the ${fmt(referenceC)}°C target`, state: rest };
   }
   if (resting && !belowComfortMin) {
@@ -376,10 +379,13 @@ function decideComfortEntry(
   const deficitSinceMs = previous.deficitSinceMs ?? nowMs;
   const waiting: FlowBoostState = { active: false, deficitSinceMs };
   const deficitHours = (nowMs - deficitSinceMs) / 3600000;
+  const why = deficitC >= settings.entryDeficitC
+    ? `${fmt(deficitC)}°C below target`
+    : `below the ${fmt(input.comfortMinC)}°C comfort minimum`;
   if (deficitHours < settings.entryHours) {
     return {
       action: 'none',
-      reason: `Room ${fmt(deficitC)}°C below target for ${deficitHours.toFixed(1)} h (boost after ${settings.entryHours} h)`,
+      reason: `Room ${fmt(roomC)}°C ${why} for ${deficitHours.toFixed(1)} h (boost after ${settings.entryHours} h)`,
       state: waiting
     };
   }
@@ -403,7 +409,9 @@ function decideComfortEntry(
   return {
     action: 'enter',
     flowTargetC: target,
-    reason: `Room ${fmt(roomC)}°C has been ${fmt(deficitC)}°C+ below the ${fmt(referenceC)}°C target for ` +
+    reason: (deficitC >= settings.entryDeficitC
+      ? `Room ${fmt(roomC)}°C has been ${fmt(deficitC)}°C+ below the ${fmt(referenceC)}°C target for `
+      : `Room ${fmt(roomC)}°C has been below the ${fmt(input.comfortMinC)}°C comfort minimum for `) +
       `${deficitHours.toFixed(1)} h with the curve at ${fmt(input.measuredFlowC)}°C water; Flow mode at ${target}°C`,
     state: {
       active: true,

@@ -51,6 +51,11 @@ export interface PriceShiftSettings {
   coastStepC: number;
   /** Hours the room needs after a coast before another can start (peak aiming). */
   coastRecoveryHours: number;
+  /**
+   * Least saving per kWh, coast window price minus the price of the hours right after it (when
+   * the pump buys the heat back), for a coast to start. 0 turns the test off.
+   */
+  coastMinGain: number;
   /** End the coast once the room has fallen this far since it started, °C. */
   coastDropC: number;
   /** Preheat aims this far above the middle of the comfort band (never above its top), °C. */
@@ -92,6 +97,11 @@ export interface PriceWindow {
   /** Mean price of the coast window starting now, and of the better later one. */
   coastWindowPrice?: number | null;
   coastBetterLaterPrice?: number | null;
+  /**
+   * Coast window price minus the mean price of the recovery hours after it. Undefined when no
+   * coast length was given (no peak aiming); null when the recovery hours are not priced yet.
+   */
+  coastGain?: number | null;
   /** Start a preheat: a peak ahead, now among the cheapest hours left before it, and the ratio pays. */
   preheatWorth: boolean;
   /** Keep a running preheat: a peak ahead, the ratio still pays, and this hour is not expensive. */
@@ -188,6 +198,7 @@ export function classifyPriceWindow(
   let coastBetterLaterMs: number | null = null;
   let coastWindowPrice: number | null = null;
   let coastBetterLaterPrice: number | null = null;
+  let coastGain: number | null | undefined;
   const coastLen = Number.isFinite(options.coastHours) ? Math.max(1, Math.round(options.coastHours as number)) : 0;
   if (isExpensive && coastLen > 0) {
     const windowMean = (start: number, full: boolean): number | null => {
@@ -205,6 +216,19 @@ export function classifyPriceWindow(
       return n > 0 ? sum / n : null;
     };
     coastWindowPrice = windowMean(nowHour, false);
+    // The pump buys the heat back as soon as the coast ends: the hours right after the window.
+    // Live 2026-11-28 a 3.12 night hour coasted against 2.85 after it, saved about 0.7 SEK and
+    // left the room below the minimum for hours.
+    const recoveryLen = Math.max(1, Math.round(Number.isFinite(options.coastRecoveryHours) ? (options.coastRecoveryHours as number) : 0));
+    let recoverySum = 0;
+    let recoveryN = 0;
+    for (let i = 0; i < recoveryLen; i++) {
+      const p = byHour.get(nowHour + (coastLen + i) * HOUR_MS);
+      if (p === undefined) break;
+      recoverySum += p;
+      recoveryN += 1;
+    }
+    coastGain = coastWindowPrice !== null && recoveryN === recoveryLen ? coastWindowPrice - recoverySum / recoveryN : null;
     const reach = coastLen + Math.max(0, Number.isFinite(options.coastRecoveryHours) ? (options.coastRecoveryHours as number) : 0);
     if (coastWindowPrice !== null) {
       for (let k = 1; k <= Math.floor(reach); k++) {
@@ -271,6 +295,7 @@ export function classifyPriceWindow(
     coastBetterLaterMs,
     coastWindowPrice,
     coastBetterLaterPrice,
+    coastGain,
     preheatWorth,
     preheatHold,
     reason
@@ -414,6 +439,18 @@ export function decideCoast(input: CoastInput, previous: CoastState, settings: P
       reason: `Expensive hour, but a coast from ${at} UTC saves more (mean ${fmtP(window.coastBetterLaterPrice)} vs ${fmtP(window.coastWindowPrice)} now); waiting for it`,
       state: idle
     };
+  }
+  if (settings.coastMinGain > 0 && window.coastGain !== undefined) {
+    if (window.coastGain === null) {
+      return { action: 'none', reason: 'Expensive hour, but the hours after a coast are not priced yet; not coasting blind', state: idle };
+    }
+    if (window.coastGain < settings.coastMinGain - EPS) {
+      return {
+        action: 'none',
+        reason: `Expensive hour, but a coast saves only ${fmtP(window.coastGain)}/kWh against the hours that buy the heat back (needs ${fmtP(settings.coastMinGain)})`,
+        state: idle
+      };
+    }
   }
   // Room guard (owner's choice 2026-11-26): the coast ends once the room has fallen coastDropC,
   // so it may only start where that end is still at or above the comfort minimum. The target

@@ -597,6 +597,11 @@
             <input class="homey-form-input" id="price_shift_coast_recovery_hours" type="number" min="0" max="8" step="0.5" value="2" />
             <p class="homey-form-helper">How long the room needs to warm up again after a pause. A pause waits for the dearest hours if they come before the room could recover.</p>
           </div>
+          <div class="homey-form-col">
+            <label class="homey-form-label" for="price_shift_coast_min_gain">Least saving to pause (per kWh)</label>
+            <input class="homey-form-input" id="price_shift_coast_min_gain" type="number" min="0" max="5" step="0.1" value="0.5" />
+            <p class="homey-form-helper">A pause only starts when its hours cost at least this much more than the hours right after, when the heat is bought back. 0 turns the check off.</p>
+          </div>
         </div>
         <div class="homey-form-row">
           <div class="homey-form-col">
@@ -1066,6 +1071,7 @@
         { key: 'price_shift_coast_step_c', min: 1, max: 6, label: 'largest pause step' },
         { key: 'price_shift_coast_drop_c', min: 0.5, max: 2, label: 'pause resume drop' },
         { key: 'price_shift_coast_recovery_hours', min: 0, max: 8, label: 'pause room recovery time' },
+        { key: 'price_shift_coast_min_gain', min: 0, max: 5, label: 'least saving to pause' },
         { key: 'price_shift_preheat_lift_c', min: 0.5, max: 2, label: 'heat-ahead lift' },
         { key: 'price_shift_preheat_min_ratio', min: 1, max: 2, label: 'heat-ahead price ratio' },
         { key: 'price_shift_preheat_max_hours', min: 1, max: 8, label: 'heat-ahead hours' },

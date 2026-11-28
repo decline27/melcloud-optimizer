@@ -67,6 +67,23 @@ describe('decideFlowBoost: entering', () => {
     expect(oneHourLater.state.deficitSinceMs).toBe(T0);
   });
 
+  it('also boosts a room below the comfort minimum when the deficit to the target is small', () => {
+    // Live 2026-11-28: band 20.5-22 (middle 21.25), target 22, room 20.0 for hours, curve 42 °C.
+    const band = { comfortMinC: 20.5, comfortMaxC: 22, zoneTargetC: 22, roomC: 20, measuredFlowC: 42 };
+    const first = decideFlowBoost(input(band), INITIAL_FLOW_BOOST_STATE, settings);
+    expect(first.action).toBe('none');
+    expect(first.state.deficitSinceMs).toBe(T0);
+    expect(first.reason).toContain('below the 20.5°C comfort minimum for 0.0 h');
+    const d = decideFlowBoost(input({ ...band, nowMs: T0 + 2 * HOUR }), first.state, settings);
+    expect(d.action).toBe('enter');
+    expect(d.flowTargetC).toBe(44);
+    expect(d.reason).toContain('below the 20.5°C comfort minimum for 2.0 h');
+    // At the minimum, the small deficit alone does nothing.
+    const atMin = decideFlowBoost(input({ ...band, roomC: 20.5, nowMs: T0 + 2 * HOUR }), first.state, settings);
+    expect(atMin.action).toBe('none');
+    expect(atMin.state.deficitSinceMs).toBeNull();
+  });
+
   it('enters Flow mode one step above the curve once the deficit has lasted', () => {
     const d = decideFlowBoost(input({ nowMs: T0 + 2 * HOUR }), { active: false, deficitSinceMs: T0 }, settings);
     expect(d.action).toBe('enter');

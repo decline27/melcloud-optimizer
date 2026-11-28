@@ -27,6 +27,8 @@ const settings: PriceShiftSettings = {
   horizonHours: 12,
   coastStepC: 3,
   coastRecoveryHours: 2,
+  // Off here; the minimum-gain tests below turn it on.
+  coastMinGain: 0,
   coastDropC: 0.5,
   preheatLiftC: 1,
   preheatMinRatio: 1.25,
@@ -206,6 +208,36 @@ describe('classifyPriceWindow: coast peak aiming', () => {
     const shortReach = classifyPriceWindow(day, atLocal(9), { ...aim, coastRecoveryHours: 0 });
     expect(shortReach.coastBetterLaterMs).toBe(Date.UTC(2026, 10, 26, 11));
     expect(classifyPriceWindow(day, atLocal(9), opts).coastBetterLaterMs).toBeNull();
+  });
+});
+
+describe('decideCoast: minimum gain against the recovery hours', () => {
+  const local = [3.007, 3.022, 2.963, 2.916, 2.964, 3.068, 3.544, 4.489, 4.86, 4.884, 4.771, 4.706, 4.74, 4.87,
+    4.949, 5.31, 5.5, 5.584, 5.404, 5.26, 4.64, 4.3];
+  const day = local.map((price, i) => ({ time: new Date(Date.UTC(2026, 10, 25, 23 + i)).toISOString(), price }));
+  const atLocal = (h: number) => Date.UTC(2026, 10, 25, 23 + h, 1);
+  const aim = { ...opts, gridFee: 1.04, coastHours: 3, coastRecoveryHours: 2 };
+  const strict = { ...settings, coastMinGain: 0.5 };
+
+  it('skips a coast whose heat is bought back nearly as dear, and takes the one an hour later', () => {
+    // 26 Nov 15 local: 15-17 at 5.47 against 18-19 at 5.33.
+    const at15 = classifyPriceWindow(day, atLocal(15), aim);
+    expect(at15.coastGain!).toBeCloseTo(0.13, 2);
+    const skip = decideCoast(coastInput({ window: at15 }), INITIAL_COAST_STATE, strict);
+    expect(skip.action).toBe('none');
+    expect(skip.reason).toContain('saves only 0.13/kWh');
+    // 16 local: 16-18 at 5.50 against 19-20 at 4.95.
+    const at16 = classifyPriceWindow(day, atLocal(16), aim);
+    expect(at16.coastGain!).toBeCloseTo(0.55, 2);
+    expect(decideCoast(coastInput({ window: at16 }), INITIAL_COAST_STATE, strict).action).toBe('start');
+  });
+
+  it('does not coast blind when the recovery hours are not priced, and the test can be turned off', () => {
+    const at19 = classifyPriceWindow(day, atLocal(19), aim); // 22-23 local not in the prices
+    expect(at19.coastGain).toBeNull();
+    const w = window({ coastGain: null });
+    expect(decideCoast(coastInput({ window: w }), INITIAL_COAST_STATE, strict).reason).toContain('not priced');
+    expect(decideCoast(coastInput({ window: w }), INITIAL_COAST_STATE, settings).action).toBe('start');
   });
 });
 
