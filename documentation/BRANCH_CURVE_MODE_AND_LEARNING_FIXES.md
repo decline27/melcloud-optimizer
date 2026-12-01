@@ -336,6 +336,12 @@ EffectiveFlags:      SetTemperatureZone1  0x200000080   (= 0x200000000 | 0x80)
 - **There is no remote curve offset — not in MELCloud, and not even in the local serial
   protocol.** The two serious open-source Ecodan projects (CN105-to-MQTT, esphome-ecodan-hp) both
   force the unit into *Fixed Flow* mode and reimplement weather compensation themselves.
+  **2026-12-01, checked live:** the controller's home screen has a local curve shift (shown as
+  "+3°C", changed with the F2/F3 "-"/"+" keys). The owner moved it +3 -> +5 on 2026-11-30 18:57.
+  The raw MELCloud state (`/getRawDeviceState`) carries no field for the shift. It does report
+  the curve's result: `Device.TargetHCTemperatureZone1` (37.5 °C at 6 °C outdoor with +5, flow
+  37 °C). That field is in the ListDevices entry, not in Device/Get, and no known EffectiveFlags
+  bit writes it.
 - ~~Therefore, while the unit stays in Curve mode, space-heating price optimization has no lever.~~
   **Refuted 2026-10-13.** With a room sensor fitted, `SetTemperatureZone1` works as a room
   thermostat in Curve mode: the curve sets flow temperature, the setpoint gates heating on/off.

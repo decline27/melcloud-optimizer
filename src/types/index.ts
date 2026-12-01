@@ -742,6 +742,7 @@ export interface ApiHandlers {
   internalCleanup(context: ApiHandlerContext): Promise<InternalCleanupResponse>;
   validateAndStartCron(context: ApiHandlerContext): Promise<ValidateAndStartCronResponse>;
   getModelConfidence(context: ApiHandlerContext): Promise<GetModelConfidenceResponse>;
+  getRawDeviceState(context: ApiHandlerContext): Promise<unknown>;
   'hot-water': HotWaterHandlers;
 }
 

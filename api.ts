@@ -2658,6 +2658,24 @@ const apiHandlers: ApiHandlers = {
     }
   },
 
+  /**
+   * Read-only diagnostic: the raw MELCloud state of the configured device (Device/Get and the
+   * ListDevices entry), so fields the app does not map yet can be inspected. Writes nothing.
+   */
+  getRawDeviceState: async ({ homey }: ApiHandlerContext) => {
+    try {
+      await initializeServices(homey);
+      const melCloudService = requireMelCloud();
+      const deviceId = String(homey.settings.get('device_id') ?? '');
+      const buildingId = parseInt(homey.settings.get('building_id') || '0', 10);
+      const state = await melCloudService.getDeviceState(deviceId, buildingId);
+      const listed = (await melCloudService.getDevices()).find(d => String(d.id) === deviceId);
+      return { success: true, atMs: Date.now(), state, listed: listed?.data ?? null };
+    } catch (err: unknown) {
+      return { success: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  },
+
   getModelConfidence: async ({ homey }: ApiHandlerContext) => {
     try {
       console.log('API method getModelConfidence called');

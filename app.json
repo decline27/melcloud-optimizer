@@ -136,6 +136,10 @@
       "method": "GET",
       "path": "/getModelConfidence"
     },
+    "getRawDeviceState": {
+      "method": "GET",
+      "path": "/getRawDeviceState"
+    },
     "updateAllServiceTimezones": {
       "method": "GET",
       "path": "/updateAllServiceTimezones"
