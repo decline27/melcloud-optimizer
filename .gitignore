@@ -57,3 +57,7 @@ pids/
 tmp/
 temp/
 .omx/
+
+# Offline replay bench (tools/replay), not part of the app
+.replaybuild/
+replay-data/

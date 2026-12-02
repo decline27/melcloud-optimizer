@@ -1,0 +1,10 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "rootDir": "../..",
+    "outDir": "../../.replaybuild",
+    "incremental": false,
+    "noEmit": false
+  },
+  "include": ["./**/*.ts"]
+}

@@ -65,3 +65,8 @@ run-with-logging.js
 # Package management
 package-lock.json
 yarn.lock
+
+# Offline replay bench (tools/replay), not part of the app
+tools/
+.replaybuild/
+replay-data/
