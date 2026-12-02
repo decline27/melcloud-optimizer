@@ -248,6 +248,7 @@ class OptimizationAbort extends Error {
  */
 export class Optimizer {
   private priceAnalyzer: PriceAnalyzer;
+  private lastHourlyPrices: Array<{ time: string; price: number }> | null = null;
   private thermalController: ThermalController;
   private hotWaterOptimizer: HotWaterOptimizer;
   private zoneOptimizer: ZoneOptimizer;
@@ -1260,6 +1261,7 @@ export class Optimizer {
     let priceData: TibberPriceInfo;
     try {
       priceData = await this.priceAnalyzer.getPriceData();
+      this.lastHourlyPrices = Array.isArray(priceData?.prices) ? priceData.prices : null;
     } catch (error) {
       logger('inputs.prices.error', {
         message: error instanceof Error ? error.message : String(error)
@@ -2896,6 +2898,14 @@ export class Optimizer {
     } catch (error) {
       this.logger.error('Coast commit failed', error);
     }
+  }
+
+  /**
+   * The hourly price list from the last successful price fetch, so the ledger can give a price to
+   * earlier hours whose run failed. Null before the first fetch.
+   */
+  getLastHourlyPrices(): Array<{ time: string; price: number }> | null {
+    return this.lastHourlyPrices;
   }
 
   /**

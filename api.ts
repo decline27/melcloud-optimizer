@@ -77,6 +77,7 @@ import { HouseMeterService } from './src/services/house-meter-service';
 import { DEFAULT_CONSUMER_MARKUP } from './src/services/consumer-markup-defaults';
 import {
   computeRunPriceSavings,
+  fillMissingHourPrices,
   localDateString,
   localDayStartMs,
   readRunPriceLedger,
@@ -574,7 +575,13 @@ async function runHourlyOptimizerOnce({ homey }: ApiHandlerContext): Promise<any
           const comfortMinC = band && Number.isFinite(band.minTemp) ? band.minTemp : null;
           // What the app did with zone 1 this hour (normal, coast, preheat, boost), for the journal.
           const hourMode = typeof activeOptimizer.getHourMode === 'function' ? activeOptimizer.getHourMode() : null;
-          recordHourPrice(homey.settings, nowMs, currentPrice, baselineC, comfortMinC, hourMode);
+          const comfortMaxC = band && Number.isFinite(band.maxTemp) ? band.maxTemp : null;
+          recordHourPrice(homey.settings, nowMs, currentPrice, baselineC, comfortMinC, hourMode, comfortMaxC);
+        }
+        // Earlier hours whose run failed have polls but no price: fill them from the provider's list.
+        if (typeof activeOptimizer.getLastHourlyPrices === 'function') {
+          const filled = fillMissingHourPrices(homey.settings, nowMs, activeOptimizer.getLastHourlyPrices());
+          if (filled > 0) homey.app.log(`Run-price ledger: filled the price of ${filled} hour(s) whose run failed`);
         }
         const dayStartMs = localDayStartMs(nowMs, getLocalOffsetHours(homey), false);
         const ledger = readRunPriceLedger(homey.settings);

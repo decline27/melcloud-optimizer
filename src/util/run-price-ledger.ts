@@ -67,6 +67,13 @@ const ENERGY_RATIO_MAX = 1.3;
  */
 const RUNNING_OPERATION_MODES = new Set([1, 2, 4, 6, 7, 11]);
 
+/** The subset of those making hot water: 1 hot water, 4 hot water storage, 6 legionella. */
+const HOT_WATER_OPERATION_MODES = new Set([1, 4, 6]);
+
+export function isHotWaterOperationMode(operationMode: unknown): boolean {
+  return typeof operationMode === 'number' && HOT_WATER_OPERATION_MODES.has(operationMode);
+}
+
 export interface LedgerHour {
   /** Polls in this hour that saw the unit running. */
   run: number;
@@ -118,6 +125,50 @@ export interface LedgerHour {
   /** The last poll with a frequency reading in this hour: its time and whether it ran. */
   lastSampleMs?: number;
   lastOn?: 0 | 1;
+  /** Upper edge of the comfort band for this hour, recorded with the price. */
+  comfortMaxC?: number;
+  /** True when `price` was filled in later from the provider's list (the hour's run failed). */
+  priceFilled?: boolean;
+  /**
+   * Return water temperature on the zone-heating polls (with `flowSum`: the heat the zone got).
+   */
+  returnSum?: number;
+  returnSamples?: number;
+  /** The curve's own water target (ListDevices `TargetHCTemperatureZone1`), on every poll. */
+  curveTargetSum?: number;
+  curveTargetSamples?: number;
+  /** The last zone target, zone mode (0 Room, 1 Flow, 2 Curve) and Flow-mode water target seen. */
+  zoneTargetC?: number;
+  zoneMode?: number;
+  flowTargetC?: number;
+  /** Hot-water tank: sum and count of its temperature, and the last tank target seen. */
+  tankSum?: number;
+  tankSamples?: number;
+  tankTargetC?: number;
+  /**
+   * Polls with the unit making hot water (tank, storage, legionella), and the power on those
+   * polls. With `powerWSum` this splits the hour's energy between house and tank.
+   */
+  hotWaterPolls?: number;
+  hotWaterPowerWSum?: number;
+}
+
+/**
+ * What else a poll saw, for the hourly archive (src/util/heating-archive.ts). Every field is
+ * optional; a missing or non-finite value is simply not recorded.
+ */
+export interface PollExtras {
+  zoneTargetC?: number | null;
+  zoneMode?: number | null;
+  /** Only meaningful in Flow mode; recorded only then. */
+  flowTargetC?: number | null;
+  curveTargetC?: number | null;
+  /** Return water temperature, kept on zone-heating polls only, like the flow temperature. */
+  returnC?: number | null;
+  tankC?: number | null;
+  tankTargetC?: number | null;
+  /** The unit was making hot water on this poll. */
+  hotWater?: boolean;
 }
 
 export type HourMode = 'none' | 'coast' | 'preheat' | 'boost';
@@ -241,7 +292,8 @@ export function recordRunSample(
   powerW?: number | null,
   spaceHeating?: { flowC: number | null; compressorOn: boolean } | null,
   /** True when `running` came from the compressor frequency: only then are starts counted. */
-  fromCompressorFrequency = false
+  fromCompressorFrequency = false,
+  extras?: PollExtras | null
 ): void {
   const ledger = readLedger(settings);
   const key = String(hourStartMs(nowMs));
@@ -278,14 +330,49 @@ export function recordRunSample(
       }
     }
   }
+  if (extras) applyPollExtras(next, hour, extras, Boolean(spaceHeating), powerW);
   ledger.hours[key] = next;
   writeLedger(settings, ledger, nowMs);
+}
+
+const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+
+/** Adds what else a poll saw to `next` (a copy of `hour`). */
+function applyPollExtras(
+  next: LedgerHour,
+  hour: LedgerHour,
+  extras: PollExtras,
+  zoneHeating: boolean,
+  powerW: number | null | undefined
+): void {
+  if (isNum(extras.zoneTargetC)) next.zoneTargetC = extras.zoneTargetC;
+  if (isNum(extras.zoneMode)) next.zoneMode = extras.zoneMode;
+  if (isNum(extras.flowTargetC) && extras.zoneMode === 1) next.flowTargetC = extras.flowTargetC;
+  if (isNum(extras.tankTargetC)) next.tankTargetC = extras.tankTargetC;
+  if (isNum(extras.curveTargetC)) {
+    next.curveTargetSum = (hour.curveTargetSum ?? 0) + extras.curveTargetC;
+    next.curveTargetSamples = (hour.curveTargetSamples ?? 0) + 1;
+  }
+  if (isNum(extras.tankC)) {
+    next.tankSum = (hour.tankSum ?? 0) + extras.tankC;
+    next.tankSamples = (hour.tankSamples ?? 0) + 1;
+  }
+  if (zoneHeating && isNum(extras.returnC)) {
+    next.returnSum = (hour.returnSum ?? 0) + extras.returnC;
+    next.returnSamples = (hour.returnSamples ?? 0) + 1;
+  }
+  if (extras.hotWater !== undefined) {
+    next.hotWaterPolls = (hour.hotWaterPolls ?? 0) + (extras.hotWater ? 1 : 0);
+    if (extras.hotWater && isNum(powerW) && powerW >= 0) {
+      next.hotWaterPowerWSum = (hour.hotWaterPowerWSum ?? 0) + powerW;
+    }
+  }
 }
 
 /**
  * Record the spot price, and the normal-pump baseline temperature, for the hour containing
  * `nowMs`. The baseline is the midpoint of the user's comfort band in force for that hour;
- * `comfortMinC` its lower edge.
+ * `comfortMinC` its lower edge and `comfortMaxC` its upper edge.
  */
 export function recordHourPrice(
   settings: SettingsLike,
@@ -293,18 +380,53 @@ export function recordHourPrice(
   price: number,
   baselineC?: number | null,
   comfortMinC?: number | null,
-  mode?: HourMode | null
+  mode?: HourMode | null,
+  comfortMaxC?: number | null
 ): void {
   if (!Number.isFinite(price)) return;
   const ledger = readLedger(settings);
   const key = String(hourStartMs(nowMs));
   const hour = ledger.hours[key] ?? { run: 0, total: 0 };
   const next: LedgerHour = { ...hour, price };
+  delete next.priceFilled;
   if (Number.isFinite(baselineC)) next.baselineC = baselineC as number;
   if (Number.isFinite(comfortMinC)) next.comfortMinC = comfortMinC as number;
+  if (Number.isFinite(comfortMaxC)) next.comfortMaxC = comfortMaxC as number;
   if (mode) next.mode = mode;
   ledger.hours[key] = next;
   writeLedger(settings, ledger, nowMs);
+}
+
+/**
+ * Gives a price to earlier ledger hours that have polls but none, because their hourly run
+ * failed (a price fetch abort records nothing). `prices` is the provider's hourly list. Such an
+ * hour is marked `priceFilled`; its mode stays unknown. Writes only when something changed.
+ * Returns the number of hours filled.
+ */
+export function fillMissingHourPrices(
+  settings: SettingsLike,
+  nowMs: number,
+  prices: Array<{ time: string; price: number }> | null | undefined
+): number {
+  if (!Array.isArray(prices) || prices.length === 0) return 0;
+  const byHour = new Map<number, number>();
+  for (const p of prices) {
+    const t = Date.parse(p?.time);
+    if (Number.isFinite(t) && isNum(p.price)) byHour.set(hourStartMs(t), p.price);
+  }
+  const ledger = readLedger(settings);
+  const current = hourStartMs(nowMs);
+  let filled = 0;
+  for (const [key, hour] of Object.entries(ledger.hours)) {
+    const start = Number(key);
+    if (start >= current || isNum(hour.price)) continue;
+    const price = byHour.get(start);
+    if (price === undefined) continue;
+    ledger.hours[key] = { ...hour, price, priceFilled: true };
+    filled += 1;
+  }
+  if (filled > 0) writeLedger(settings, ledger, nowMs);
+  return filled;
 }
 
 /**

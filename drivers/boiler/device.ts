@@ -6,7 +6,7 @@ import { ErrorHandler } from '../../src/util/error-handler';
 import { HomeyLogger, LogLevel } from '../../src/util/logger';
 import { MelCloudDevice } from '../../src/types';
 import { getZoneOperationalState } from '../../src/util/zone-mode';
-import { isRunningOperationMode, recordRunSample } from '../../src/util/run-price-ledger';
+import { isHotWaterOperationMode, isRunningOperationMode, recordRunSample } from '../../src/util/run-price-ledger';
 import { PresenceService, syncOccupancyFromPresence } from '../../src/services/presence-service';
 import {
   applyMeasuredDay,
@@ -58,6 +58,9 @@ module.exports = class BoilerDevice extends Homey.Device {
   private presenceService?: PresenceService;
   /** Flow temperature from the last unit reading (sampleCompressor), for the shadow curve. */
   private lastFlowC: number | null = null;
+  /** Return water and the curve's water target from the same reading, for the hourly archive. */
+  private lastReturnC: number | null = null;
+  private lastCurveTargetC: number | null = null;
   private houseMeterService?: HouseMeterService;
   /** Compressor W/Hz measured with the house meter, once enough starts and stops were seen. */
   private measuredWPerHz: number | null = null;
@@ -1095,10 +1098,14 @@ module.exports = class BoilerDevice extends Homey.Device {
    */
   private async sampleCompressor(): Promise<number | null> {
     this.lastFlowC = null;
+    this.lastReturnC = null;
+    this.lastCurveTargetC = null;
     if (!this.melCloudApi) return null;
     try {
       const readings = await this.melCloudApi.getUnitReadings(this.deviceId);
       this.lastFlowC = readings.flowC;
+      this.lastReturnC = readings.returnC;
+      this.lastCurveTargetC = readings.curveTargetC ?? null;
       await this.publishWaterTemperatures(readings.flowC, readings.returnC);
       const hz = readings.hz;
       if (hz === null) return null;
@@ -1457,7 +1464,18 @@ module.exports = class BoilerDevice extends Homey.Device {
             getZoneOperationalState(deviceState, 'Zone1') === 'heating'
               ? { flowC: this.lastFlowC, compressorOn: running }
               : null,
-            compressorHz !== null
+            compressorHz !== null,
+            // What else this poll saw, kept per hour for the heating archive.
+            {
+              zoneTargetC: Number(deviceState.SetTemperatureZone1),
+              zoneMode: Number(deviceState.OperationModeZone1),
+              flowTargetC: Number(deviceState.SetHeatFlowTemperatureZone1),
+              curveTargetC: this.lastCurveTargetC,
+              returnC: this.lastReturnC,
+              tankC: Number(deviceState.TankWaterTemperature) > -39 ? Number(deviceState.TankWaterTemperature) : null,
+              tankTargetC: Number(deviceState.SetTankWaterTemperature),
+              hotWater: isHotWaterOperationMode(deviceState.OperationMode)
+            }
           );
         } catch (ledgerErr) {
           this.logger.error('Failed to record run sample', ledgerErr as Error);

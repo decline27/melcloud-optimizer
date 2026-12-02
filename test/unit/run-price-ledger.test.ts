@@ -1,5 +1,7 @@
 import {
   computeRunPriceSavings,
+  fillMissingHourPrices,
+  isHotWaterOperationMode,
   hourStartMs,
   isRunningOperationMode,
   LEDGER_RETENTION_HOURS,
@@ -248,5 +250,95 @@ describe('per-kWh adder (grid fee)', () => {
   test('costs are delivered costs', () => {
     const r = computeRunPriceSavings(day(22), DAY0, DAY0 + 2 * HOUR, 24, 24, 1.04)!;
     expect(r.actualCost).toBeCloseTo(r.energyKWh * (r.paidPrice + 1.04));
+  });
+});
+
+describe('poll extras for the hourly archive', () => {
+  test('hot-water modes are 1, 4 and 6 only', () => {
+    expect([1, 4, 6].every(isHotWaterOperationMode)).toBe(true);
+    expect([0, 2, 3, 5, 7, 11, undefined, '1'].some(isHotWaterOperationMode)).toBe(false);
+  });
+
+  test('records targets, curve, tank and the hot-water share of power', () => {
+    const settings = makeSettings();
+    const base = DAY0 + 5 * HOUR;
+    // Poll 1: zone heating in Curve mode. Poll 2: hot water run.
+    recordRunSample(settings, base, true, 20.5, 1, 1200, { flowC: 38, compressorOn: true }, true, {
+      zoneTargetC: 21, zoneMode: 2, flowTargetC: 40, curveTargetC: 38.5, returnC: 33,
+      tankC: 45, tankTargetC: 50, hotWater: false
+    });
+    recordRunSample(settings, base + 300000, true, 20.5, 1, 1800, null, true, {
+      zoneTargetC: 21, zoneMode: 2, curveTargetC: 39.5, returnC: 44, tankC: 47, tankTargetC: 50, hotWater: true
+    });
+    const h = readRunPriceLedger(settings).hours[String(base)];
+    expect(h.zoneTargetC).toBe(21);
+    expect(h.zoneMode).toBe(2);
+    expect(h.flowTargetC).toBeUndefined(); // only kept in Flow mode
+    expect(h.curveTargetSum! / h.curveTargetSamples!).toBe(39);
+    expect(h.returnSum).toBe(33); // return kept on zone-heating polls only
+    expect(h.returnSamples).toBe(1);
+    expect(h.tankSum! / h.tankSamples!).toBe(46);
+    expect(h.tankTargetC).toBe(50);
+    expect(h.hotWaterPolls).toBe(1);
+    expect(h.hotWaterPowerWSum).toBe(1800);
+  });
+
+  test('keeps the Flow-mode water target and ignores non-finite values', () => {
+    const settings = makeSettings();
+    recordRunSample(settings, DAY0, true, 20, 0, 1000, null, true, {
+      zoneTargetC: NaN, zoneMode: 1, flowTargetC: 43, curveTargetC: null, tankC: NaN
+    });
+    const h = readRunPriceLedger(settings).hours[String(DAY0)];
+    expect(h.flowTargetC).toBe(43);
+    expect(h.zoneTargetC).toBeUndefined();
+    expect(h.curveTargetSamples).toBeUndefined();
+    expect(h.tankSamples).toBeUndefined();
+    expect(h.hotWaterPolls).toBeUndefined();
+  });
+
+  test('records the comfort maximum with the price', () => {
+    const settings = makeSettings();
+    recordHourPrice(settings, DAY0, 2, 21.25, 20.5, 'none', 22);
+    const h = readRunPriceLedger(settings).hours[String(DAY0)];
+    expect(h.comfortMinC).toBe(20.5);
+    expect(h.comfortMaxC).toBe(22);
+  });
+});
+
+describe('fillMissingHourPrices', () => {
+  const prices = Array.from({ length: 24 }, (_, i) => ({ time: new Date(DAY0 + i * HOUR).toISOString(), price: 1 + i / 10 }));
+
+  test('fills only earlier hours without a price, and marks them', () => {
+    const settings = makeSettings();
+    recordRunSample(settings, DAY0 + 1 * HOUR, true);
+    recordRunSample(settings, DAY0 + 2 * HOUR, true);
+    recordHourPrice(settings, DAY0 + 2 * HOUR, 9);
+    recordRunSample(settings, DAY0 + 3 * HOUR, true); // current hour
+    const filled = fillMissingHourPrices(settings, DAY0 + 3 * HOUR + 60000, prices);
+    const hours = readRunPriceLedger(settings).hours;
+    expect(filled).toBe(1);
+    expect(hours[String(DAY0 + HOUR)].price).toBeCloseTo(1.1);
+    expect(hours[String(DAY0 + HOUR)].priceFilled).toBe(true);
+    expect(hours[String(DAY0 + 2 * HOUR)].price).toBe(9);
+    expect(hours[String(DAY0 + 2 * HOUR)].priceFilled).toBeUndefined();
+    expect(hours[String(DAY0 + 3 * HOUR)].price).toBeUndefined();
+  });
+
+  test('does not write when nothing is missing or no list is given', () => {
+    const settings = makeSettings();
+    recordRunSample(settings, DAY0, true);
+    recordHourPrice(settings, DAY0, 3);
+    const before = settings.store[RUN_PRICE_LEDGER_SETTING];
+    expect(fillMissingHourPrices(settings, DAY0 + 2 * HOUR, prices)).toBe(0);
+    expect(fillMissingHourPrices(settings, DAY0 + 2 * HOUR, null)).toBe(0);
+    expect(settings.store[RUN_PRICE_LEDGER_SETTING]).toBe(before);
+  });
+
+  test('a recorded price clears the filled mark', () => {
+    const settings = makeSettings();
+    recordRunSample(settings, DAY0, true);
+    fillMissingHourPrices(settings, DAY0 + HOUR, prices);
+    recordHourPrice(settings, DAY0, 5);
+    expect(readRunPriceLedger(settings).hours[String(DAY0)].priceFilled).toBeUndefined();
   });
 });

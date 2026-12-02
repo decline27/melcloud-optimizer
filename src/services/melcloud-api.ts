@@ -1170,7 +1170,7 @@ export class MelCloudApi extends BaseApiService {
    * reports them: compressor frequency and the water temperatures leaving and returning to the
    * unit. Device/Get carries none of these. Each is null when not reported.
    */
-  public async getUnitReadings(deviceId: string): Promise<{ hz: number | null; flowC: number | null; returnC: number | null }> {
+  public async getUnitReadings(deviceId: string): Promise<{ hz: number | null; flowC: number | null; returnC: number | null; curveTargetC: number | null }> {
     const devices = await this.getDevices();
     const entry = devices.find(device => String(device.id) === String(deviceId));
     const unit = (entry as any)?.data?.Device ?? {};
@@ -1180,7 +1180,9 @@ export class MelCloudApi extends BaseApiService {
     return {
       hz: num(unit.HeatPumpFrequency),
       flowC: temp(unit.FlowTemperature),
-      returnC: temp(unit.ReturnTemperature)
+      returnC: temp(unit.ReturnTemperature),
+      // The water temperature the curve asks for right now (includes the local curve shift).
+      curveTargetC: temp(unit.TargetHCTemperatureZone1)
     };
   }
 
