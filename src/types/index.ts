@@ -743,6 +743,8 @@ export interface ApiHandlers {
   validateAndStartCron(context: ApiHandlerContext): Promise<ValidateAndStartCronResponse>;
   getModelConfidence(context: ApiHandlerContext): Promise<GetModelConfidenceResponse>;
   getRawDeviceState(context: ApiHandlerContext): Promise<unknown>;
+  getHeatingArchive(context: ApiHandlerContext): Promise<unknown>;
+  postChangeNote(context: ApiHandlerContext): Promise<unknown>;
   'hot-water': HotWaterHandlers;
 }
 

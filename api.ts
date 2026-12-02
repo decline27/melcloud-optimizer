@@ -84,7 +84,16 @@ import {
   recordHourPrice,
   type RunPriceSavings
 } from './src/util/run-price-ledger';
-import { appendDailyRecord, appendJournalEvent, buildDailyRecord, checkCompressorStarts, readDailyRecords } from './src/util/heating-journal';
+import {
+  appendDailyRecord,
+  appendJournalEvent,
+  buildChangeNote,
+  buildDailyRecord,
+  checkCompressorStarts,
+  readDailyRecords
+} from './src/util/heating-journal';
+import { archiveFinishedHours, readArchiveHours } from './src/util/heating-archive';
+import { checkControlFingerprint } from './src/util/control-fingerprint';
 
 
 
@@ -268,6 +277,32 @@ const SAVINGS_ENTRY_SCHEMA_VERSION = 3;
  * fallback, exactly as the settings page describes. Savings day boundaries previously applied
  * the manual offset with a crude March-October DST rule even when a time zone name was set.
  */
+/**
+ * `from`/`to` query dates (YYYY-MM-DD, local, inclusive) as a [fromMs, toMs) window. Missing
+ * dates default to the `days` full local days before today (7 unless given).
+ */
+function parseLocalDateRange(
+  homey: HomeyLike,
+  query: Record<string, unknown> | undefined,
+  defaultDays = 7
+): { from: string; to: string; fromMs: number; toMs: number } | { error: string } {
+  const offset = getLocalOffsetHours(homey);
+  const DAY = 24 * 3600000;
+  const startOf = (date: string) => localDayStartMs(Date.parse(`${date}T12:00:00Z`), offset, false);
+  const isDate = (v: unknown): v is string => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && Number.isFinite(Date.parse(`${v}T12:00:00Z`));
+  const todayStart = localDayStartMs(Date.now(), offset, false);
+  const days = Number(query?.days);
+  const span = Number.isFinite(days) && days >= 1 && days <= 366 ? Math.floor(days) : defaultDays;
+  const nameOf = (startMs: number) => localDateString(startMs + 12 * 3600000, offset, false);
+  const from = query?.from === undefined ? nameOf(todayStart - span * DAY) : query.from;
+  const to = query?.to === undefined ? nameOf(todayStart - DAY) : query.to;
+  if (!isDate(from) || !isDate(to)) return { error: 'from and to must be dates as YYYY-MM-DD' };
+  const fromMs = startOf(from);
+  const toMs = startOf(to) + DAY;
+  if (toMs <= fromMs) return { error: 'to must not be before from' };
+  return { from, to, fromMs, toMs };
+}
+
 function getLocalOffsetHours(homey: HomeyLike): number {
   const name = getTimeZoneName(homey as any);
   const silent = { debug() {}, warn() {}, info() {}, log() {}, error() {} } as any;
@@ -596,9 +631,22 @@ async function runHourlyOptimizerOnce({ homey }: ApiHandlerContext): Promise<any
         measuredYesterday = computeRunPriceSavings(ledger, dayStartMs - 24 * 3600000, dayStartMs, dailyEnergy, dailyHeating, gridFee);
         // The app's own record of yesterday, once (the ledger keeps only 48 h).
         try {
+          // Change markers: journal any change of the control settings or the app version.
+          const appVersion = (homey as any).manifest?.version ?? (homey.app as any)?.manifest?.version ?? null;
+          const check = checkControlFingerprint(homey.settings, typeof appVersion === 'string' ? appVersion : null, nowMs);
+          if (check.changed) {
+            const reason = check.changes.length > 0
+              ? `Changed: ${check.changes.join('; ')}`
+              : `Change markers started (app ${check.fingerprint.appVersion ?? '?'})`;
+            appendJournalEvent(homey.settings, { atMs: nowMs, type: 'config_change', reason: reason.slice(0, 500) });
+            homey.app.log('Heating journal: ' + reason);
+          }
           const yesterdayStartMs = dayStartMs - 24 * 3600000;
           const date = localDateString(yesterdayStartMs + 12 * 3600000, getLocalOffsetHours(homey), false);
-          const record = buildDailyRecord(ledger, yesterdayStartMs, date, measuredYesterday);
+          const record = buildDailyRecord(ledger, yesterdayStartMs, date, measuredYesterday, {
+            configHash: check.fingerprint.hash,
+            appVersion: check.fingerprint.appVersion
+          });
           if (record && appendDailyRecord(homey.settings, record)) {
             homey.app.log('Heating journal: recorded ' + date, {
               energyKWh: record.energyKWh, cost: record.cost, paidPrice: record.paidPrice,
@@ -619,6 +667,13 @@ async function runHourlyOptimizerOnce({ homey }: ApiHandlerContext): Promise<any
           }
         } catch (journalErr: any) {
           homey.app.error('Heating journal failed:', journalErr?.message || String(journalErr));
+        }
+        // The hourly archive: every finished ledger hour before today, once (writes once a day).
+        try {
+          const archived = archiveFinishedHours(homey.settings, ledger, dayStartMs, nowMs);
+          if (archived > 0) homey.app.log(`Heating archive: stored ${archived} hour(s)`);
+        } catch (archiveErr: any) {
+          homey.app.error('Heating archive failed:', archiveErr?.message || String(archiveErr));
         }
         if (measuredSavings) {
           homey.app.log('Measured savings vs a normal heat pump at the comfort-band midpoint', {
@@ -2678,6 +2733,38 @@ const apiHandlers: ApiHandlers = {
       const state = await melCloudService.getDeviceState(deviceId, buildingId);
       const listed = (await melCloudService.getDevices()).find(d => String(d.id) === deviceId);
       return { success: true, atMs: Date.now(), state, listed: listed?.data ?? null };
+    } catch (err: unknown) {
+      return { success: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  },
+
+  /**
+   * Read-only: the hourly heating archive for local dates `from`..`to` (YYYY-MM-DD, inclusive),
+   * as one object per hour. Defaults to the last 7 days.
+   */
+  getHeatingArchive: async ({ homey, query }: ApiHandlerContext) => {
+    try {
+      const range = parseLocalDateRange(homey, query);
+      if ('error' in range) return { success: false, error: range.error };
+      const hours = readArchiveHours(homey.settings, range.fromMs, range.toMs);
+      return { success: true, from: range.from, to: range.to, count: hours.length, hours };
+    } catch (err: unknown) {
+      return { success: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  },
+
+  /**
+   * Notes a change the app cannot see (for example the curve shift set on the controller), so a
+   * review splits its days there. Body: { text, atMs? } with atMs defaulting to now.
+   */
+  postChangeNote: async ({ homey, body }: ApiHandlerContext) => {
+    try {
+      const payload = (body ?? {}) as { text?: unknown; atMs?: unknown };
+      const note = buildChangeNote(payload.text, payload.atMs, Date.now());
+      if ('error' in note) return { success: false, error: note.error };
+      appendJournalEvent(homey.settings, note.event);
+      homey.app.log('Heating journal: change noted - ' + note.event.reason);
+      return { success: true, event: note.event };
     } catch (err: unknown) {
       return { success: false, error: err instanceof Error ? err.message : String(err) };
     }

@@ -279,6 +279,14 @@
       "method": "GET",
       "path": "/getRawDeviceState"
     },
+    "getHeatingArchive": {
+      "method": "GET",
+      "path": "/heatingArchive"
+    },
+    "postChangeNote": {
+      "method": "POST",
+      "path": "/changeNote"
+    },
     "updateAllServiceTimezones": {
       "method": "GET",
       "path": "/updateAllServiceTimezones"

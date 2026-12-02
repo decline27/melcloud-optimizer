@@ -70,6 +70,12 @@ export interface DailyRecord {
     energySavings: number;
     savings: number;
   } | null;
+  /**
+   * The control-settings fingerprint and app version when the record was written (just after the
+   * day ended). Absent on days before change markers existed. See src/util/control-fingerprint.ts.
+   */
+  configHash?: string | null;
+  appVersion?: string | null;
 }
 
 const MODES: Array<HourMode | 'unknown'> = ['none', 'coast', 'preheat', 'boost', 'unknown'];
@@ -81,7 +87,8 @@ export function buildDailyRecord(
   ledger: RunPriceLedger,
   dayStartMs: number,
   date: string,
-  savings: RunPriceSavings | null
+  savings: RunPriceSavings | null,
+  meta?: { configHash: string | null; appVersion: string | null } | null
 ): DailyRecord | null {
   const hours: LedgerHour[] = [];
   for (let start = dayStartMs; start < dayStartMs + DAY_MS; start += HOUR_MS) {
@@ -168,7 +175,8 @@ export function buildDailyRecord(
         energySavings: round(savings.energySavings),
         savings: round(savings.savings)
       }
-      : null
+      : null,
+    ...(meta ? { configHash: meta.configHash, appVersion: meta.appVersion } : {})
   };
 }
 
@@ -271,7 +279,11 @@ export type JournalEventType =
   | 'boost_start'
   | 'boost_end'
   | 'boost_released'
-  | 'boost_write_failed';
+  | 'boost_write_failed'
+  /** The control settings or the app version changed (see control-fingerprint.ts). */
+  | 'config_change'
+  /** A change the app cannot see, noted by hand: e.g. the curve shift on the controller. */
+  | 'manual_change';
 
 export interface JournalEvent {
   atMs: number;
@@ -317,8 +329,32 @@ export function readJournalEvents(settings: SettingsLike): JournalEvent[] {
 export function appendJournalEvent(settings: SettingsLike, event: JournalEvent): void {
   const c = HEATING_JOURNAL_CONSTANTS;
   const cutoff = event.atMs - c.EVENT_HISTORY_DAYS * DAY_MS;
+  // Kept in time order: a backdated note lands where it belongs.
   const next = [...readJournalEvents(settings), event]
     .filter(e => e.atMs >= cutoff)
+    .sort((a, b) => a.atMs - b.atMs)
     .slice(-c.MAX_EVENTS);
   settings.set(HEATING_JOURNAL_EVENTS_KEY, next);
+}
+
+/** Longest note kept, characters. */
+const MAX_NOTE_LENGTH = 200;
+
+/**
+ * Validates a hand-written change note: non-empty text (trimmed, at most MAX_NOTE_LENGTH), and a
+ * time no later than now and no older than the event history. Returns the event or an error.
+ */
+export function buildChangeNote(
+  text: unknown,
+  atMs: unknown,
+  nowMs: number
+): { event: JournalEvent } | { error: string } {
+  const reason = typeof text === 'string' ? text.trim().slice(0, MAX_NOTE_LENGTH) : '';
+  if (!reason) return { error: 'text is required' };
+  const at = atMs === undefined || atMs === null || atMs === '' ? nowMs : Number(atMs);
+  const oldest = nowMs - HEATING_JOURNAL_CONSTANTS.EVENT_HISTORY_DAYS * DAY_MS;
+  if (!Number.isFinite(at) || at > nowMs || at < oldest) {
+    return { error: `atMs must be a time between ${new Date(oldest).toISOString()} and now` };
+  }
+  return { event: { atMs: Math.round(at), type: 'manual_change', reason } };
 }

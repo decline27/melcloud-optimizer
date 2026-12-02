@@ -1,6 +1,7 @@
 import {
   appendDailyRecord,
   appendJournalEvent,
+  buildChangeNote,
   buildDailyRecord,
   checkCompressorStarts,
   learnedCoastHours,
@@ -203,5 +204,42 @@ describe('compressor starts', () => {
     expect(alert.message).toContain('price shifting is the likely cause');
     // A day tracked for only part of its hours (the day of an update) is not judged.
     expect(checkCompressorStarts([day('2026-11-26', 30, { startsTrackedHours: 5 })], on)).toBeNull();
+  });
+});
+
+describe('change markers in the journal', () => {
+  const NOW = Date.UTC(2026, 11, 2, 12);
+
+  it('builds a change note, trimmed, at now or a given past time', () => {
+    const now = buildChangeNote('  Curve shift +3 -> +5 on the controller ', undefined, NOW);
+    expect(now).toEqual({ event: { atMs: NOW, type: 'manual_change', reason: 'Curve shift +3 -> +5 on the controller' } });
+    const back = buildChangeNote('Curve shift', NOW - 2 * 24 * HOUR, NOW);
+    expect('event' in back && back.event.atMs).toBe(NOW - 2 * 24 * HOUR);
+    expect('event' in buildChangeNote('x'.repeat(500), null, NOW) && (buildChangeNote('x'.repeat(500), null, NOW) as any).event.reason.length).toBe(200);
+  });
+
+  it('refuses an empty note, a future time and a time past the event history', () => {
+    expect(buildChangeNote('  ', undefined, NOW)).toEqual({ error: 'text is required' });
+    expect(buildChangeNote(42, undefined, NOW)).toEqual({ error: 'text is required' });
+    expect('error' in buildChangeNote('x', NOW + 1, NOW)).toBe(true);
+    expect('error' in buildChangeNote('x', NOW - (HEATING_JOURNAL_CONSTANTS.EVENT_HISTORY_DAYS + 1) * 24 * HOUR, NOW)).toBe(true);
+    expect('error' in buildChangeNote('x', 'yesterday', NOW)).toBe(true);
+  });
+
+  it('keeps events in time order when a note is backdated', () => {
+    const s = store();
+    appendJournalEvent(s, { atMs: NOW - HOUR, type: 'coast_start', reason: 'a' });
+    appendJournalEvent(s, { atMs: NOW, type: 'coast_end', reason: 'b' });
+    appendJournalEvent(s, { atMs: NOW - 5 * HOUR, type: 'manual_change', reason: 'c' });
+    expect(readJournalEvents(s).map(e => e.reason)).toEqual(['c', 'a', 'b']);
+  });
+
+  it('puts the fingerprint and app version on the daily record when given', () => {
+    const ledger: RunPriceLedger = { hours: { [String(DAY0)]: hour() } };
+    const withMeta = buildDailyRecord(ledger, DAY0, '2026-11-24', null, { configHash: 'abcd1234', appVersion: '14.0.90' })!;
+    expect(withMeta.configHash).toBe('abcd1234');
+    expect(withMeta.appVersion).toBe('14.0.90');
+    const without = buildDailyRecord(ledger, DAY0, '2026-11-24', null)!;
+    expect('configHash' in without).toBe(false);
   });
 });
