@@ -81,6 +81,18 @@ describe('buildScorecard', () => {
     expect(card.totals.hourlyDays).toBe(1);
   });
 
+  it('weights both prices by energy, so a cold dear day is not read as bad timing', () => {
+    // Day 1: cheap and mild, paid at average. Day 2: dear and cold, paid at average. No timing gain.
+    const days = [
+      record('2026-11-30', { energyKWh: 10, cost: 20, paidPrice: 2, averagePrice: 2 }),
+      record('2026-12-01', { energyKWh: 30, cost: 150, paidPrice: 5, averagePrice: 5 })
+    ];
+    const t = buildScorecard({ ...base, from: '2026-11-30', to: '2026-12-01', days }).totals;
+    expect(t.paidPriceDelivered).toBe(5.25); // (20 + 150 + 40 x 1) / 40
+    expect(t.averagePriceDelivered).toBe(5.25);
+    expect(t.timingAdvantagePerKWh).toBe(0);
+  });
+
   it('has no heating split when an hour lacks the hot-water share', () => {
     const hours = dayHours('2026-12-01');
     hours[3] = { ...hours[3], hotWaterKWh: null };

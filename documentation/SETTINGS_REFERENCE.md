@@ -227,14 +227,15 @@ A day needs at least 20 tracked hours, so the day of an update is not judged.
 Groundwork for reviewing changes on data rather than anecdotes. All of it lives in the app.
 
 - `heating_archive` (`src/util/heating-archive.ts`, not user-facing): one row per finished hour
-  for 90 days, about 115 bytes each, stored as `{ v, cols, rows }` (rows read by column name).
+  for 90 days (about 250 KB), about 115 bytes each, stored as `{ v, cols, rows }` (rows read by column name).
   Columns: price (and whether it was filled after a failed run), comfort min/max, app mode, polls,
   running polls, compressor starts, room, outdoor, kWh and its hot-water part, zone-heating and
   hot-water polls, flow / running flow / return water, the curve's water target
   (`TargetHCTemperatureZone1`), zone target, zone mode, Flow-mode water target, tank and tank
   target. Written once a day from the 48 h run-price ledger; a missed day is caught up the next.
 - `control_fingerprint` (not user-facing): a hash of an explicit allowlist of control settings
-  (`src/util/control-fingerprint.ts`) plus the app version. A change writes a `config_change`
+  (`src/util/control-fingerprint.ts`), the app version and a stamp of the running code (dev
+  installs keep the version). A change writes a `config_change`
   journal event listing what changed; each daily record carries `configHash` and `appVersion`.
 - `manual_change` journal events: changes the app cannot see (the curve shift on the
   controller), posted to `POST /changeNote` with `{ "text": "...", "atMs": <optional, past 60 days> }`.

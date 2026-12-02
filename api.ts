@@ -1,3 +1,4 @@
+import * as fs from 'fs';
 import * as https from 'https';
 import type { CronJob } from 'cron';
 import { TimelineEventType, TimelineHelperWrapper } from './timeline-helper-wrapper';
@@ -95,7 +96,7 @@ import {
 } from './src/util/heating-journal';
 import { buildScorecard, datesBetween, formatWeeklyNote, type Scorecard } from './src/util/scorecard';
 import { archiveFinishedHours, readArchiveHours } from './src/util/heating-archive';
-import { checkControlFingerprint } from './src/util/control-fingerprint';
+import { checkControlFingerprint, codeStamp } from './src/util/control-fingerprint';
 
 
 
@@ -303,6 +304,29 @@ function parseLocalDateRange(
   const toMs = startOf(to) + DAY;
   if (toMs <= fromMs) return { error: 'to must not be before from' };
   return { from, to, fromMs, toMs };
+}
+
+/**
+ * Stamp of the code that decides heating (this file, the optimizer, price shifting, flow boost and
+ * the device driver), read once per process. Changes with every install of changed code, which the
+ * manifest version does not for dev builds. Null when the files cannot be read.
+ */
+let cachedBuildStamp: string | null | undefined;
+function buildStamp(): string | null {
+  if (cachedBuildStamp !== undefined) return cachedBuildStamp;
+  try {
+    const files = [
+      __filename,
+      require.resolve('./src/services/optimizer'),
+      require.resolve('./src/services/price-shift'),
+      require.resolve('./src/services/flow-boost'),
+      require.resolve('./drivers/boiler/device')
+    ];
+    cachedBuildStamp = codeStamp(files.map(f => fs.readFileSync(f, 'utf8')));
+  } catch {
+    cachedBuildStamp = null;
+  }
+  return cachedBuildStamp;
 }
 
 /** The scorecard for local dates `from`..`to`, from what the app has stored. */
@@ -660,7 +684,7 @@ async function runHourlyOptimizerOnce({ homey }: ApiHandlerContext): Promise<any
         try {
           // Change markers: journal any change of the control settings or the app version.
           const appVersion = (homey as any).manifest?.version ?? (homey.app as any)?.manifest?.version ?? null;
-          const check = checkControlFingerprint(homey.settings, typeof appVersion === 'string' ? appVersion : null, nowMs);
+          const check = checkControlFingerprint(homey.settings, typeof appVersion === 'string' ? appVersion : null, nowMs, buildStamp());
           if (check.changed) {
             const reason = check.changes.length > 0
               ? `Changed: ${check.changes.join('; ')}`

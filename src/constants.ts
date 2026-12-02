@@ -228,10 +228,10 @@ export const HEATING_JOURNAL_CONSTANTS = {
 };
 
 /**
- * The hourly heating archive (src/util/heating-archive.ts): one row per hour, about 100 bytes.
+ * The hourly heating archive (src/util/heating-archive.ts): one row per hour, about 115 bytes.
  */
 export const HEATING_ARCHIVE_CONSTANTS = {
-    /** Hours older than this are dropped (90 days, about 210 KB). Matches the daily journal. */
+    /** Hours older than this are dropped (90 days, about 250 KB). Matches the daily journal. */
     HISTORY_DAYS: 90,
 };
 

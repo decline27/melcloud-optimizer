@@ -1,5 +1,6 @@
 import {
   checkControlFingerprint,
+  codeStamp,
   computeControlFingerprint,
   CONTROL_SETTING_KEYS,
   readControlFingerprint
@@ -54,5 +55,17 @@ describe('control fingerprint', () => {
     const fp = computeControlFingerprint(store({ grid_fee_per_kwh: NaN, comfort_lower_occupied: { x: 1 } }), null, 0);
     expect(fp.values.grid_fee_per_kwh).toBeNull();
     expect(fp.values.comfort_lower_occupied).toBeNull();
+  });
+});
+
+describe('build stamp', () => {
+  it('marks a dev install with the same version but other code as a change', () => {
+    const s = store(BASE);
+    checkControlFingerprint(s, '14.0.89', 1000, codeStamp(['code v1']));
+    expect(checkControlFingerprint(s, '14.0.89', 2000, codeStamp(['code v1'])).changed).toBe(false);
+    const check = checkControlFingerprint(s, '14.0.89', 3000, codeStamp(['code v2']));
+    expect(check.changed).toBe(true);
+    expect(check.changes).toHaveLength(1);
+    expect(check.changes[0]).toMatch(/^build [0-9a-f]{8} -> [0-9a-f]{8}$/);
   });
 });

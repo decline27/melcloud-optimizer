@@ -1,10 +1,10 @@
 /**
- * The app's hourly heating archive: one compact row per finished hour, kept for
+ * The app's hourly heating archive: one compact row per finished hour (about 115 bytes), kept for
  * HEATING_ARCHIVE_CONSTANTS.HISTORY_DAYS, so a week can later be replayed hour by hour against
  * what the house actually did. The run-price ledger it is built from keeps only 48 h.
  *
  * Stored in settings as `{ v, cols, rows }`: `cols` names each position in a row, so a later
- * version can add columns and still read old rows by name. About 100 bytes an hour.
+ * version can add columns and still read old rows by name.
  *
  * Rows are written once a day, by the hourly run, for every finished ledger hour before the
  * current local day that is not archived yet. A missed day is caught up the next day, as long as

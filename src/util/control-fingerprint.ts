@@ -31,6 +31,11 @@ export const CONTROL_SETTING_KEYS: ReadonlyArray<string> = [
 export interface ControlFingerprint {
   hash: string;
   appVersion: string | null;
+  /**
+   * A hash of the running code. Dev installs keep the manifest version, so without this the
+   * builds of 25-28 Nov 2026 would not have shown up as changes. Null when it cannot be read.
+   */
+  build?: string | null;
   values: Record<string, string | number | boolean | null>;
   /** When this fingerprint was first seen. */
   sinceMs: number;
@@ -65,11 +70,21 @@ function fnv1a(text: string): string {
   return h.toString(16).padStart(8, '0');
 }
 
-export function computeControlFingerprint(settings: SettingsLike, appVersion: string | null, nowMs: number): ControlFingerprint {
+/** A short stamp of some code: the FNV-1a hash of the given file contents together. */
+export function codeStamp(contents: string[]): string {
+  return fnv1a(contents.join('\u0000'));
+}
+
+export function computeControlFingerprint(
+  settings: SettingsLike,
+  appVersion: string | null,
+  nowMs: number,
+  build: string | null = null
+): ControlFingerprint {
   const values: ControlFingerprint['values'] = {};
   for (const key of CONTROL_SETTING_KEYS) values[key] = scalar(settings.get(key));
-  const hash = fnv1a(JSON.stringify([appVersion, CONTROL_SETTING_KEYS.map(k => values[k])]));
-  return { hash, appVersion, values, sinceMs: nowMs };
+  const hash = fnv1a(JSON.stringify([appVersion, build, CONTROL_SETTING_KEYS.map(k => values[k])]));
+  return { hash, appVersion, build, values, sinceMs: nowMs };
 }
 
 export function readControlFingerprint(settings: SettingsLike): ControlFingerprint | null {
@@ -81,15 +96,21 @@ export function readControlFingerprint(settings: SettingsLike): ControlFingerpri
  * Compares the current settings and app version with the stored fingerprint, and stores the new
  * one when it changed. The caller journals the change.
  */
-export function checkControlFingerprint(settings: SettingsLike, appVersion: string | null, nowMs: number): FingerprintCheck {
+export function checkControlFingerprint(
+  settings: SettingsLike,
+  appVersion: string | null,
+  nowMs: number,
+  build: string | null = null
+): FingerprintCheck {
   const previous = readControlFingerprint(settings);
-  const current = computeControlFingerprint(settings, appVersion, nowMs);
+  const current = computeControlFingerprint(settings, appVersion, nowMs, build);
   if (previous && previous.hash === current.hash) {
     return { fingerprint: previous, changed: false, changes: [] };
   }
   const changes: string[] = [];
   if (previous) {
     if (previous.appVersion !== current.appVersion) changes.push(`app ${previous.appVersion ?? '?'} -> ${current.appVersion ?? '?'}`);
+    if ((previous.build ?? null) !== current.build) changes.push(`build ${previous.build ?? '?'} -> ${current.build ?? '?'}`);
     for (const key of CONTROL_SETTING_KEYS) {
       const before = previous.values?.[key] ?? null;
       const after = current.values[key];

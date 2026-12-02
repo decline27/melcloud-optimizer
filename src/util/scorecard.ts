@@ -96,7 +96,9 @@ export interface ScoreTotals {
   weatherDegreeHours: number;
   energyKWh: number;
   costDelivered: number;
+  /** Energy-weighted across days. */
   paidPriceDelivered: number | null;
+  /** Each day's plain average price, weighted across days by that day's energy. */
   averagePriceDelivered: number | null;
   /** averagePriceDelivered − paidPriceDelivered: what running in cheaper hours was worth per kWh. */
   timingAdvantagePerKWh: number | null;
@@ -232,9 +234,14 @@ function totalsOf(days: DayScore[]): ScoreTotals {
   const priced = days.filter(d => d.paidPriceDelivered !== null && d.energyKWh !== null && d.costDelivered !== null);
   const pricedEnergy = priced.reduce((s, d) => s + (d.energyKWh as number), 0);
   const pricedCost = priced.reduce((s, d) => s + (d.costDelivered as number), 0);
-  const averages = days.map(d => d.averagePriceDelivered).filter(isNum);
+  // Both prices weighted by each day's energy over the same days, so a cold, dear day does not
+  // read as bad timing.
   const paid = pricedEnergy > 0 ? pricedCost / pricedEnergy : null;
-  const average = averages.length > 0 ? averages.reduce((a, b) => a + b, 0) / averages.length : null;
+  const withAverage = priced.filter(d => d.averagePriceDelivered !== null);
+  const averageEnergy = withAverage.reduce((s, d) => s + (d.energyKWh as number), 0);
+  const average = averageEnergy > 0
+    ? withAverage.reduce((s, d) => s + (d.averagePriceDelivered as number) * (d.energyKWh as number), 0) / averageEnergy
+    : null;
 
   const withWeather = days.filter(d => d.energyKWh !== null && isNum(d.weatherDegreeHours) && d.weatherDegreeHours > 0);
   const weatherDh = withWeather.reduce((s, d) => s + (d.weatherDegreeHours as number), 0);
