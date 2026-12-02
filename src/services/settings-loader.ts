@@ -1,5 +1,5 @@
 import { HomeyLogger } from '../util/logger';
-import { COMFORT_CONSTANTS, COMPRESSOR_WATCH_CONSTANTS, PRICE_CONSTANTS, FLOW_BOOST_CONSTANTS, PRICE_SHIFT_CONSTANTS } from '../constants';
+import { COMFORT_CONSTANTS, COMPRESSOR_WATCH_CONSTANTS, PRICE_CONSTANTS, FLOW_BOOST_CONSTANTS, PRICE_SHIFT_CONSTANTS, SCORECARD_CONSTANTS } from '../constants';
 import type { FlowBoostSettings } from './flow-boost';
 import type { PriceShiftSettings } from './price-shift';
 import { HomeyApp } from '../types';
@@ -72,6 +72,12 @@ export function loadCompressorWatchSettings(settings: SettingsReader): { enabled
         minStarts: num('compressor_alert_min_starts', d.DEFAULT_ALERT_MIN_STARTS, 5, 200),
         ratio: num('compressor_alert_ratio', d.DEFAULT_ALERT_RATIO, 1.2, 5),
     };
+}
+
+/** The weekly scorecard note on the timeline (src/util/scorecard.ts). */
+export function loadScorecardSettings(settings: SettingsReader): { weeklyNoteEnabled: boolean } {
+    const enabled = settings.get('scorecard_weekly_note_enabled');
+    return { weeklyNoteEnabled: typeof enabled === 'boolean' ? enabled : SCORECARD_CONSTANTS.DEFAULT_WEEKLY_NOTE_ENABLED };
 }
 
 /**

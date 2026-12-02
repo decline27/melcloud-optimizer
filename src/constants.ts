@@ -236,6 +236,23 @@ export const HEATING_ARCHIVE_CONSTANTS = {
 };
 
 /**
+ * Scorecard v1 (src/util/scorecard.ts). These are measurement definitions, not control values:
+ * changing one means bumping SCORECARD_VERSION.
+ */
+export const SCORECARD_CONSTANTS = {
+    /** Fixed base for weather degree-hours, °C. Not the comfort band, which the user moves. */
+    WEATHER_BASE_C: 20,
+    /** Days after a change day that are also left out while the house settles. */
+    SETTLE_DAYS: 1,
+    /** Archive hours with an outdoor reading a day needs to use hourly figures. */
+    MIN_HOURLY_HOURS: 20,
+    /** Tracked hours a day needs for its compressor starts to count. */
+    MIN_TRACKED_START_HOURS: 20,
+    /** The Monday timeline note is on unless the user turns it off. */
+    DEFAULT_WEEKLY_NOTE_ENABLED: true,
+};
+
+/**
  * Price shifting in Curve mode (src/services/price-shift.ts): coast in expensive hours, preheat
  * (as a flow boost) in cheap hours before a peak. Defaults only; every value is a user setting.
  */

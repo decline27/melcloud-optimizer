@@ -745,6 +745,7 @@ export interface ApiHandlers {
   getRawDeviceState(context: ApiHandlerContext): Promise<unknown>;
   getHeatingArchive(context: ApiHandlerContext): Promise<unknown>;
   postChangeNote(context: ApiHandlerContext): Promise<unknown>;
+  getScorecard(context: ApiHandlerContext): Promise<unknown>;
   'hot-water': HotWaterHandlers;
 }
 

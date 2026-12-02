@@ -148,6 +148,10 @@
       "method": "POST",
       "path": "/changeNote"
     },
+    "getScorecard": {
+      "method": "GET",
+      "path": "/scorecard"
+    },
     "updateAllServiceTimezones": {
       "method": "GET",
       "path": "/updateAllServiceTimezones"

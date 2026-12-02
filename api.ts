@@ -68,7 +68,7 @@ import { buildDecisionFromOptimization, buildPlaceholderDecision } from './src/u
 import { TimeZoneHelper, getTimeZoneName } from './src/util/time-zone-helper';
 import { COMFORT_CONSTANTS, OPTIMIZATION_CONSTANTS, PRICE_CONSTANTS } from './src/constants';
 import { LogLevel } from './src/util/logger';
-import { getPriceSource, gridFeeOnTopOfPrices, loadCompressorWatchSettings } from './src/services/settings-loader';
+import { getPriceSource, gridFeeOnTopOfPrices, loadCompressorWatchSettings, loadScorecardSettings } from './src/services/settings-loader';
 import { CurrencyDetector } from './src/util/currency-detector';
 import { getHomeLocation } from './src/util/home-location';
 import { automaticZone } from './src/entsoe';
@@ -90,8 +90,10 @@ import {
   buildChangeNote,
   buildDailyRecord,
   checkCompressorStarts,
-  readDailyRecords
+  readDailyRecords,
+  readJournalEvents
 } from './src/util/heating-journal';
+import { buildScorecard, datesBetween, formatWeeklyNote, type Scorecard } from './src/util/scorecard';
 import { archiveFinishedHours, readArchiveHours } from './src/util/heating-archive';
 import { checkControlFingerprint } from './src/util/control-fingerprint';
 
@@ -301,6 +303,23 @@ function parseLocalDateRange(
   const toMs = startOf(to) + DAY;
   if (toMs <= fromMs) return { error: 'to must not be before from' };
   return { from, to, fromMs, toMs };
+}
+
+/** The scorecard for local dates `from`..`to`, from what the app has stored. */
+function buildScorecardFor(homey: HomeyLike, from: string, to: string): Scorecard {
+  const offset = getLocalOffsetHours(homey);
+  return buildScorecard({
+    from,
+    to,
+    days: readDailyRecords(homey.settings),
+    hours: readArchiveHours(homey.settings),
+    events: readJournalEvents(homey.settings),
+    gridFeePerKWh: gridFeeOnTopOfPrices(homey.settings),
+    calendar: {
+      dateOf: (ms: number) => localDateString(ms, offset, false),
+      startOf: (date: string) => localDayStartMs(Date.parse(`${date}T12:00:00Z`), offset, false)
+    }
+  });
 }
 
 function getLocalOffsetHours(homey: HomeyLike): number {
@@ -629,6 +648,14 @@ async function runHourlyOptimizerOnce({ homey }: ApiHandlerContext): Promise<any
         const gridFee = gridFeeOnTopOfPrices(homey.settings);
         measuredSavings = computeRunPriceSavings(ledger, dayStartMs, nowMs + 1, dailyEnergy, dailyHeating, gridFee);
         measuredYesterday = computeRunPriceSavings(ledger, dayStartMs - 24 * 3600000, dayStartMs, dailyEnergy, dailyHeating, gridFee);
+        // The hourly archive: every finished ledger hour before today, once (writes once a day).
+        // Before the daily record, so the weekly scorecard sees yesterday's hours.
+        try {
+          const archived = archiveFinishedHours(homey.settings, ledger, dayStartMs, nowMs);
+          if (archived > 0) homey.app.log(`Heating archive: stored ${archived} hour(s)`);
+        } catch (archiveErr: any) {
+          homey.app.error('Heating archive failed:', archiveErr?.message || String(archiveErr));
+        }
         // The app's own record of yesterday, once (the ledger keeps only 48 h).
         try {
           // Change markers: journal any change of the control settings or the app version.
@@ -664,16 +691,22 @@ async function runHourlyOptimizerOnce({ homey }: ApiHandlerContext): Promise<any
                 homey.app.error('Compressor start watch notification failed:', notifyErr?.message || String(notifyErr));
               }
             }
+            // The weekly scorecard: once a week, when Sunday's record is written.
+            if (new Date(`${date}T12:00:00Z`).getUTCDay() === 0 && loadScorecardSettings(homey.settings).weeklyNoteEnabled) {
+              const from = new Date(Date.parse(`${date}T12:00:00Z`) - 6 * 24 * 3600000).toISOString().slice(0, 10);
+              const card = buildScorecardFor(homey, from, date);
+              const currency = homey.settings.get('currency');
+              const note = formatWeeklyNote(card, typeof currency === 'string' ? currency : null);
+              homey.app.log('Weekly scorecard: ' + note);
+              try {
+                await homey.notifications?.createNotification?.({ excerpt: note });
+              } catch (notifyErr: any) {
+                homey.app.error('Weekly scorecard notification failed:', notifyErr?.message || String(notifyErr));
+              }
+            }
           }
         } catch (journalErr: any) {
           homey.app.error('Heating journal failed:', journalErr?.message || String(journalErr));
-        }
-        // The hourly archive: every finished ledger hour before today, once (writes once a day).
-        try {
-          const archived = archiveFinishedHours(homey.settings, ledger, dayStartMs, nowMs);
-          if (archived > 0) homey.app.log(`Heating archive: stored ${archived} hour(s)`);
-        } catch (archiveErr: any) {
-          homey.app.error('Heating archive failed:', archiveErr?.message || String(archiveErr));
         }
         if (measuredSavings) {
           homey.app.log('Measured savings vs a normal heat pump at the comfort-band midpoint', {
@@ -2748,6 +2781,21 @@ const apiHandlers: ApiHandlers = {
       if ('error' in range) return { success: false, error: range.error };
       const hours = readArchiveHours(homey.settings, range.fromMs, range.toMs);
       return { success: true, from: range.from, to: range.to, count: hours.length, hours };
+    } catch (err: unknown) {
+      return { success: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  },
+
+  /**
+   * Read-only: the scorecard (src/util/scorecard.ts) for local dates `from`..`to`, inclusive,
+   * defaulting to the last 7 full days (or `days`).
+   */
+  getScorecard: async ({ homey, query }: ApiHandlerContext) => {
+    try {
+      const range = parseLocalDateRange(homey, query);
+      if ('error' in range) return { success: false, error: range.error };
+      if (datesBetween(range.from, range.to).length > 120) return { success: false, error: 'at most 120 days' };
+      return { success: true, scorecard: buildScorecardFor(homey, range.from, range.to) };
     } catch (err: unknown) {
       return { success: false, error: err instanceof Error ? err.message : String(err) };
     }
