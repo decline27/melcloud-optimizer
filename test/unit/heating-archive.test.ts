@@ -26,6 +26,7 @@ function hour(over: Partial<LedgerHour> = {}): LedgerHour {
     returnSum: 33 * 10, returnSamples: 10, curveTargetSum: 39 * 12, curveTargetSamples: 12,
     zoneTargetC: 19, zoneMode: 2, tankSum: 46 * 12, tankSamples: 12, tankTargetC: 50,
     hotWaterPolls: 1, hotWaterPowerWSum: 1800,
+    runRoomC: 21, runTargetC: 21, cheapAtOrBelow: 2.034567, expensiveAtOrAbove: 2.68, coastCode: 'better_later',
     ...over
   };
 }
@@ -43,7 +44,8 @@ describe('ledgerHourToArchive', () => {
       startMs: DAY0, price: 2.3457, priceFilled: false, comfortMinC: 20.5, comfortMaxC: 22, mode: 'coast',
       polls: 12, runPolls: 6, starts: 2, roomC: 21, outdoorC: 2, kWh: 0.9, hotWaterKWh: 0.15,
       heatPolls: 10, hotWaterPolls: 1, flowC: 38, runFlowC: 40, returnC: 33, curveTargetC: 39,
-      zoneTargetC: 19, zoneMode: 2, flowTargetC: null, tankC: 46, tankTargetC: 50
+      zoneTargetC: 19, zoneMode: 2, flowTargetC: null, tankC: 46, tankTargetC: 50,
+      runRoomC: 21, runTargetC: 21, cheapAtOrBelow: 2.0346, expensiveAtOrAbove: 2.68, coastCode: 'better_later'
     });
   });
 
@@ -55,6 +57,8 @@ describe('ledgerHourToArchive', () => {
     expect(a.heatPolls).toBeNull();
     expect(a.roomC).toBeNull();
     expect(a.starts).toBeNull();
+    expect(a.coastCode).toBeNull();
+    expect(a.runRoomC).toBeNull();
   });
 });
 
@@ -111,11 +115,11 @@ describe('archiveFinishedHours', () => {
     expect(readArchiveHours(settings).map(x => x.price)).toEqual([3.1, 2.3457]);
   });
 
-  it('keeps a row near 100 bytes', () => {
+  it('keeps a row near 140 bytes', () => {
     const settings = store();
     const starts = Array.from({ length: 24 }, (_, i) => DAY0 - 24 * HOUR + i * HOUR);
     archiveFinishedHours(settings, ledgerOf(starts), DAY0, DAY0);
     const bytes = JSON.stringify(settings.data[HEATING_ARCHIVE_KEY].rows).length / 24;
-    expect(bytes).toBeLessThan(130);
+    expect(bytes).toBeLessThan(170);
   });
 });

@@ -56,7 +56,13 @@ export const ARCHIVE_COLUMNS = [
   'zoneMode',
   'flowTargetC',
   'tankC',
-  'tankTargetC'
+  'tankTargetC',
+  /** What the hourly run decided on: room and target at that moment, price thresholds, coast code. */
+  'runRoomC',
+  'runTargetC',
+  'cheapAtOrBelow',
+  'expensiveAtOrAbove',
+  'coastCode'
 ] as const;
 
 export type ArchiveColumn = typeof ARCHIVE_COLUMNS[number];
@@ -87,6 +93,11 @@ export interface ArchiveHour {
   flowTargetC: number | null;
   tankC: number | null;
   tankTargetC: number | null;
+  runRoomC: number | null;
+  runTargetC: number | null;
+  cheapAtOrBelow: number | null;
+  expensiveAtOrAbove: number | null;
+  coastCode: string | null;
 }
 
 interface ArchiveStore {
@@ -137,7 +148,12 @@ export function ledgerHourToArchive(startMs: number, h: LedgerHour): ArchiveHour
     zoneMode: orNull(h.zoneMode),
     flowTargetC: orNull(h.flowTargetC),
     tankC: mean(h.tankSum, h.tankSamples),
-    tankTargetC: orNull(h.tankTargetC)
+    tankTargetC: orNull(h.tankTargetC),
+    runRoomC: orNull(h.runRoomC),
+    runTargetC: orNull(h.runTargetC),
+    cheapAtOrBelow: orNull(h.cheapAtOrBelow) === null ? null : round(h.cheapAtOrBelow as number, 4),
+    expensiveAtOrAbove: orNull(h.expensiveAtOrAbove) === null ? null : round(h.expensiveAtOrAbove as number, 4),
+    coastCode: typeof h.coastCode === 'string' && h.coastCode ? h.coastCode : null
   };
 }
 
@@ -184,7 +200,12 @@ function fromRow(cols: string[], row: Cell[]): ArchiveHour | null {
     zoneMode: num('zoneMode'),
     flowTargetC: num('flowTargetC'),
     tankC: num('tankC'),
-    tankTargetC: num('tankTargetC')
+    tankTargetC: num('tankTargetC'),
+    runRoomC: num('runRoomC'),
+    runTargetC: num('runTargetC'),
+    cheapAtOrBelow: num('cheapAtOrBelow'),
+    expensiveAtOrAbove: num('expensiveAtOrAbove'),
+    coastCode: typeof get('coastCode') === 'string' ? get('coastCode') as string : null
   };
 }
 

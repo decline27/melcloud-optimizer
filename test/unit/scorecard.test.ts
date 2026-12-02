@@ -29,7 +29,8 @@ function dayHours(date: string, over: Partial<ArchiveHour> = {}): ArchiveHour[] 
     startMs: start + i * HOUR, price: 2.5, priceFilled: false, comfortMinC: 20.5, comfortMaxC: 22, mode: 'none',
     polls: 12, runPolls: 6, starts: 0, roomC: 21, outdoorC: 0, kWh: 1, hotWaterKWh: 0.25, heatPolls: 10,
     hotWaterPolls: 1, flowC: 38, runFlowC: 40, returnC: 33, curveTargetC: 39, zoneTargetC: 21, zoneMode: 2,
-    flowTargetC: null, tankC: 46, tankTargetC: 50, ...over
+    flowTargetC: null, tankC: 46, tankTargetC: 50, runRoomC: null, runTargetC: null, cheapAtOrBelow: null,
+    expensiveAtOrAbove: null, coastCode: null, ...over
   }));
 }
 

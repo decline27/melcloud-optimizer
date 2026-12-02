@@ -654,7 +654,9 @@ async function runHourlyOptimizerOnce({ homey }: ApiHandlerContext): Promise<any
           // What the app did with zone 1 this hour (normal, coast, preheat, boost), for the journal.
           const hourMode = typeof activeOptimizer.getHourMode === 'function' ? activeOptimizer.getHourMode() : null;
           const comfortMaxC = band && Number.isFinite(band.maxTemp) ? band.maxTemp : null;
-          recordHourPrice(homey.settings, nowMs, currentPrice, baselineC, comfortMinC, hourMode, comfortMaxC);
+          // The decision inputs, for the hourly archive and the offline replay bench.
+          const runRecord = typeof activeOptimizer.getLastRunRecord === 'function' ? activeOptimizer.getLastRunRecord() : null;
+          recordHourPrice(homey.settings, nowMs, currentPrice, baselineC, comfortMinC, hourMode, comfortMaxC, runRecord);
         }
         // Earlier hours whose run failed have polls but no price: fill them from the provider's list.
         if (typeof activeOptimizer.getLastHourlyPrices === 'function') {

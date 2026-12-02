@@ -356,6 +356,16 @@ export interface CoastInput {
 
 export type CoastAction = 'none' | 'start' | 'hold' | 'end';
 
+/**
+ * Short, stable code for why a coast decision came out as it did, for the hourly archive (the
+ * reason text is for people and may change).
+ */
+export type CoastCode =
+  | 'start' | 'hold'
+  | 'end_off' | 'end_mode' | 'end_boost' | 'end_not_expensive' | 'end_room_drop' | 'end_below_min' | 'end_failed'
+  | 'no_room' | 'off' | 'blocked' | 'not_curve' | 'boost' | 'not_expensive' | 'spread_small' | 'better_later'
+  | 'gain_unpriced' | 'gain_low' | 'room_guard' | 'floor' | 'target_low' | 'write_limit';
+
 export interface CoastDecision {
   action: CoastAction;
   /** Zone target to propose for start, hold and end, °C. */
@@ -365,6 +375,8 @@ export interface CoastDecision {
   state: CoastState;
   /** An end because the coast did not stop the unit. */
   failed?: boolean;
+  /** Why, as a stable code. Always set by decideCoast. */
+  code?: CoastCode;
 }
 
 const EPS = 1e-6;
@@ -391,64 +403,68 @@ export function decideCoast(input: CoastInput, previous: CoastState, settings: P
 
   if (!Number.isFinite(roomC)) {
     return previous.active
-      ? { action: 'hold', targetC: previous.coastTargetC, reason: 'Room temperature unavailable; holding the coast', state: previous }
-      : { action: 'none', reason: 'Room temperature unavailable', state: idle };
+      ? { action: 'hold', targetC: previous.coastTargetC, reason: 'Room temperature unavailable; holding the coast', state: previous, code: 'hold' }
+      : { action: 'none', reason: 'Room temperature unavailable', state: idle, code: 'no_room' };
   }
 
   if (previous.active) {
     const restore = previous.restoreTargetC as number;
     const startRoomC = previous.startRoomC as number;
     const coastTargetC = previous.coastTargetC as number;
-    const end = (reason: string, failed = false): CoastDecision => ({
+    const end = (code: CoastCode, reason: string, failed = false): CoastDecision => ({
       action: 'end',
       targetC: restore,
       reason: `${reason}; target back to ${fmt(restore)}°C`,
       state: failed ? { active: false, blockedUntilNotExpensive: true } : { active: false },
-      ...(failed ? { failed: true } : {})
+      ...(failed ? { failed: true } : {}),
+      code
     });
-    if (!settings.coastEnabled) return end('Coasting turned off');
-    if (input.zoneMode !== ZoneOperationMode.Curve) return end('Zone 1 left Curve mode');
-    if (input.boostActive) return end('Flow boost running');
-    if (!window.isExpensive) return end(`Expensive hours over (${window.reason})`);
+    if (!settings.coastEnabled) return end('end_off', 'Coasting turned off');
+    if (input.zoneMode !== ZoneOperationMode.Curve) return end('end_mode', 'Zone 1 left Curve mode');
+    if (input.boostActive) return end('end_boost', 'Flow boost running');
+    if (!window.isExpensive) return end('end_not_expensive', `Expensive hours over (${window.reason})`);
     if (roomC <= startRoomC - settings.coastDropC + EPS) {
-      return end(`Room fell ${fmt(startRoomC)} -> ${fmt(roomC)}°C while coasting`);
+      return end('end_room_drop', `Room fell ${fmt(startRoomC)} -> ${fmt(roomC)}°C while coasting`);
     }
-    if (roomC < input.comfortMinC) return end(`Room ${fmt(roomC)}°C below the comfort minimum`);
+    if (roomC < input.comfortMinC) return end('end_below_min', `Room ${fmt(roomC)}°C below the comfort minimum`);
     const sinceMin = previous.startedAtMs !== undefined ? (input.nowMs - previous.startedAtMs) / 60000 : Infinity;
     if (input.zoneHeating && sinceMin >= input.reactMinutes && roomC > coastTargetC + EPS) {
-      return end(`Unit still heating ${Math.round(sinceMin)} min after the target went to ${fmt(coastTargetC)}°C with the room at ${fmt(roomC)}°C; coast did not stop it`, true);
+      return end('end_failed', `Unit still heating ${Math.round(sinceMin)} min after the target went to ${fmt(coastTargetC)}°C with the room at ${fmt(roomC)}°C; coast did not stop it`, true);
     }
     return {
       action: 'hold',
       targetC: coastTargetC,
       reason: `Coasting at ${fmt(coastTargetC)}°C through an expensive hour (room ${fmt(startRoomC)} -> ${fmt(roomC)}°C, ends at ${fmt(startRoomC - settings.coastDropC)}°C)`,
-      state: previous
+      state: previous,
+      code: 'hold'
     };
   }
 
-  if (!settings.coastEnabled) return { action: 'none', reason: 'Coasting off', state: idle };
-  if (blocked) return { action: 'none', reason: 'A coast this expensive stretch did not stop the unit; not retrying until it ends', state: idle };
-  if (input.zoneMode !== ZoneOperationMode.Curve) return { action: 'none', reason: 'Zone 1 not in Curve mode', state: idle };
-  if (input.boostActive) return { action: 'none', reason: 'Flow boost running', state: idle };
-  if (!window.isExpensive) return { action: 'none', reason: `Not an expensive hour (${window.reason})`, state: idle };
-  if (!window.coastWorth) return { action: 'none', reason: 'Expensive hour, but the price spread is too small to matter', state: idle };
+  if (!settings.coastEnabled) return { action: 'none', reason: 'Coasting off', state: idle, code: 'off' };
+  if (blocked) return { action: 'none', reason: 'A coast this expensive stretch did not stop the unit; not retrying until it ends', state: idle, code: 'blocked' };
+  if (input.zoneMode !== ZoneOperationMode.Curve) return { action: 'none', reason: 'Zone 1 not in Curve mode', state: idle, code: 'not_curve' };
+  if (input.boostActive) return { action: 'none', reason: 'Flow boost running', state: idle, code: 'boost' };
+  if (!window.isExpensive) return { action: 'none', reason: `Not an expensive hour (${window.reason})`, state: idle, code: 'not_expensive' };
+  if (!window.coastWorth) return { action: 'none', reason: 'Expensive hour, but the price spread is too small to matter', state: idle, code: 'spread_small' };
   if (window.coastBetterLaterMs !== null && window.coastBetterLaterMs !== undefined) {
     const at = new Date(window.coastBetterLaterMs).toISOString().slice(11, 16);
     return {
       action: 'none',
       reason: `Expensive hour, but a coast from ${at} UTC saves more (mean ${fmtP(window.coastBetterLaterPrice)} vs ${fmtP(window.coastWindowPrice)} now); waiting for it`,
-      state: idle
+      state: idle,
+      code: 'better_later'
     };
   }
   if (settings.coastMinGain > 0 && window.coastGain !== undefined) {
     if (window.coastGain === null) {
-      return { action: 'none', reason: 'Expensive hour, but the hours after a coast are not priced yet; not coasting blind', state: idle };
+      return { action: 'none', reason: 'Expensive hour, but the hours after a coast are not priced yet; not coasting blind', state: idle, code: 'gain_unpriced' };
     }
     if (window.coastGain < settings.coastMinGain - EPS) {
       return {
         action: 'none',
         reason: `Expensive hour, but a coast saves only ${fmtP(window.coastGain)}/kWh against the hours that buy the heat back (needs ${fmtP(settings.coastMinGain)})`,
-        state: idle
+        state: idle,
+        code: 'gain_low'
       };
     }
   }
@@ -460,17 +476,18 @@ export function decideCoast(input: CoastInput, previous: CoastState, settings: P
     return {
       action: 'none',
       reason: `Expensive hour, but room ${fmt(roomC)}°C is within the ${fmt(settings.coastDropC)}°C coast drop of the ${fmt(input.comfortMinC)}°C comfort minimum`,
-      state: idle
+      state: idle,
+      code: 'room_guard'
     };
   }
   const step = input.gridStepC > 0 ? input.gridStepC : 0.5;
   // Rounded down: rounding up could leave the target too close to the room to stop the unit.
   const coastTargetC = Math.floor((roomC - input.gateOffsetC) / step + EPS) * step;
   if (coastTargetC < coastFloorC(input) - EPS) {
-    return { action: 'none', reason: `Expensive hour, but a target low enough to stop the unit (${fmt(coastTargetC)}°C) is more than the stop margin below the comfort minimum`, state: idle };
+    return { action: 'none', reason: `Expensive hour, but a target low enough to stop the unit (${fmt(coastTargetC)}°C) is more than the stop margin below the comfort minimum`, state: idle, code: 'floor' };
   }
   if (coastTargetC >= input.currentTargetC - EPS) {
-    return { action: 'none', reason: `Expensive hour; target ${fmt(input.currentTargetC)}°C already at or below ${fmt(coastTargetC)}°C`, state: idle };
+    return { action: 'none', reason: `Expensive hour; target ${fmt(input.currentTargetC)}°C already at or below ${fmt(coastTargetC)}°C`, state: idle, code: 'target_low' };
   }
   return {
     action: 'start',
@@ -482,6 +499,7 @@ export function decideCoast(input: CoastInput, previous: CoastState, settings: P
       startRoomC: roomC,
       restoreTargetC: input.currentTargetC,
       coastTargetC
-    }
+    },
+    code: 'start'
   };
 }

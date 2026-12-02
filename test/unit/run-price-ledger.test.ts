@@ -342,3 +342,21 @@ describe('fillMissingHourPrices', () => {
     expect(readRunPriceLedger(settings).hours[String(DAY0)].priceFilled).toBeUndefined();
   });
 });
+
+describe('hourly run record', () => {
+  test('keeps the decision inputs with the price, skipping missing values', () => {
+    const settings = makeSettings();
+    recordHourPrice(settings, DAY0, 2.7, 21.25, 20.5, 'coast', 22, {
+      roomC: 21, targetC: 21, cheapAtOrBelow: 2.03, expensiveAtOrAbove: 2.68, coastCode: 'start'
+    });
+    recordHourPrice(settings, DAY0 + HOUR, 2.5, 21.25, 20.5, 'none', 22, {
+      roomC: null, targetC: 20, cheapAtOrBelow: null, expensiveAtOrAbove: null, coastCode: null
+    });
+    const hours = readRunPriceLedger(settings).hours;
+    expect(hours[String(DAY0)]).toMatchObject({ runRoomC: 21, runTargetC: 21, cheapAtOrBelow: 2.03, expensiveAtOrAbove: 2.68, coastCode: 'start' });
+    const second = hours[String(DAY0 + HOUR)];
+    expect(second.runTargetC).toBe(20);
+    expect(second.runRoomC).toBeUndefined();
+    expect(second.coastCode).toBeUndefined();
+  });
+});

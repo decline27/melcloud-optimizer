@@ -288,3 +288,29 @@ describe('parseCoastState', () => {
     expect(parseCoastState({ active: false, blockedUntilNotExpensive: true })).toEqual({ active: false, blockedUntilNotExpensive: true });
   });
 });
+
+describe('decideCoast: stable codes for the hourly archive', () => {
+  const cases: Array<[string, CoastInput, CoastState, PriceShiftSettings, string]> = [
+    ['start', coastInput(), INITIAL_COAST_STATE, settings, 'start'],
+    ['off', coastInput(), INITIAL_COAST_STATE, { ...settings, coastEnabled: false }, 'off'],
+    ['not curve', coastInput({ zoneMode: 0 }), INITIAL_COAST_STATE, settings, 'not_curve'],
+    ['boost', coastInput({ boostActive: true }), INITIAL_COAST_STATE, settings, 'boost'],
+    ['not expensive', coastInput({ window: window({ isExpensive: false }) }), INITIAL_COAST_STATE, settings, 'not_expensive'],
+    ['spread', coastInput({ window: window({ coastWorth: false }) }), INITIAL_COAST_STATE, settings, 'spread_small'],
+    ['later', coastInput({ window: window({ coastBetterLaterMs: T0 + HOUR }) }), INITIAL_COAST_STATE, settings, 'better_later'],
+    ['gain low', coastInput({ window: window({ coastGain: 0.1 }) }), INITIAL_COAST_STATE, { ...settings, coastMinGain: 0.5 }, 'gain_low'],
+    ['gain unpriced', coastInput({ window: window({ coastGain: null }) }), INITIAL_COAST_STATE, { ...settings, coastMinGain: 0.5 }, 'gain_unpriced'],
+    ['room guard', coastInput({ roomC: 19.2 }), INITIAL_COAST_STATE, settings, 'room_guard'],
+    ['target low', coastInput({ currentTargetC: 20 }), INITIAL_COAST_STATE, settings, 'target_low'],
+    ['blocked', coastInput(), { active: false, blockedUntilNotExpensive: true }, settings, 'blocked'],
+    ['no room', coastInput({ roomC: NaN }), INITIAL_COAST_STATE, settings, 'no_room'],
+    ['hold', coastInput({ zoneHeating: false }), coasting(), settings, 'hold'],
+    ['end: price', coastInput({ window: window({ isExpensive: false }) }), coasting(), settings, 'end_not_expensive'],
+    ['end: drop', coastInput({ roomC: 20.9, zoneHeating: false }), coasting(), settings, 'end_room_drop'],
+    ['end: failed', coastInput({ zoneHeating: true }), coasting(), settings, 'end_failed'],
+    ['end: mode', coastInput({ zoneMode: 1 }), coasting(), settings, 'end_mode'],
+  ];
+  it.each(cases)('%s', (_name, input, state, s, code) => {
+    expect(decideCoast(input, state, s).code).toBe(code);
+  });
+});

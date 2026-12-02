@@ -151,6 +151,26 @@ export interface LedgerHour {
    */
   hotWaterPolls?: number;
   hotWaterPowerWSum?: number;
+  /** What the hourly run's zone 1 decision saw (see HourRunRecord). */
+  runRoomC?: number;
+  runTargetC?: number;
+  cheapAtOrBelow?: number;
+  expensiveAtOrAbove?: number;
+  coastCode?: string;
+}
+
+/**
+ * What one hourly run's zone 1 decision saw: the room and target at the moment it decided (the
+ * sensor steps 0.5 °C, so an hourly mean cannot stand in for it), the price thresholds of its
+ * window, and the coast decision's code. Lets an offline replay check itself hour by hour.
+ */
+export interface HourRunRecord {
+  roomC: number | null;
+  targetC: number | null;
+  cheapAtOrBelow: number | null;
+  expensiveAtOrAbove: number | null;
+  /** CoastCode from price-shift.ts, or null when coasting was off with nothing pending. */
+  coastCode: string | null;
 }
 
 /**
@@ -381,7 +401,8 @@ export function recordHourPrice(
   baselineC?: number | null,
   comfortMinC?: number | null,
   mode?: HourMode | null,
-  comfortMaxC?: number | null
+  comfortMaxC?: number | null,
+  run?: HourRunRecord | null
 ): void {
   if (!Number.isFinite(price)) return;
   const ledger = readLedger(settings);
@@ -393,6 +414,13 @@ export function recordHourPrice(
   if (Number.isFinite(comfortMinC)) next.comfortMinC = comfortMinC as number;
   if (Number.isFinite(comfortMaxC)) next.comfortMaxC = comfortMaxC as number;
   if (mode) next.mode = mode;
+  if (run) {
+    if (isNum(run.roomC)) next.runRoomC = run.roomC;
+    if (isNum(run.targetC)) next.runTargetC = run.targetC;
+    if (isNum(run.cheapAtOrBelow)) next.cheapAtOrBelow = run.cheapAtOrBelow;
+    if (isNum(run.expensiveAtOrAbove)) next.expensiveAtOrAbove = run.expensiveAtOrAbove;
+    if (typeof run.coastCode === 'string' && run.coastCode) next.coastCode = run.coastCode;
+  }
   ledger.hours[key] = next;
   writeLedger(settings, ledger, nowMs);
 }

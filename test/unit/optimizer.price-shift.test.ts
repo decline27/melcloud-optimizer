@@ -83,6 +83,9 @@ describe('Optimizer: coasting in Curve mode', () => {
     await optimizer.runOptimization();
     expect(mockMel.setDeviceTemperature).toHaveBeenCalledWith('device-1', 1, 20);
     expect(store.price_coast_state).toMatchObject({ active: true, startRoomC: 21.5, restoreTargetC: 23, coastTargetC: 20 });
+    // The decision inputs are kept for the hourly archive.
+    expect(optimizer.getLastRunRecord()).toMatchObject({ roomC: 21.5, targetC: 23, coastCode: 'start' });
+    expect(optimizer.getLastRunRecord()?.expensiveAtOrAbove).toEqual(expect.any(Number));
 
     // An hour later the peak is over; the unit went idle and the room fell a little.
     now = NOW0 + HOUR;
@@ -93,6 +96,7 @@ describe('Optimizer: coasting in Curve mode', () => {
     await optimizer.runOptimization();
     expect(mockMel.setDeviceTemperature).toHaveBeenCalledWith('device-1', 1, 23);
     expect(store.price_coast_state).toEqual({ active: false });
+    expect(optimizer.getLastRunRecord()).toMatchObject({ roomC: 21.2, targetC: 20, coastCode: 'end_not_expensive' });
 
     // The app keeps its own record of both, with the room and the window's duration.
     const events = store.heating_journal_events as any[];

@@ -48,7 +48,7 @@ import { COMFORT_CONSTANTS, PRICE_SHIFT_CONSTANTS } from '../constants';
 import { resolvePriceThresholds } from './price-classifier';
 import { isRoomTargetMode, describeZoneMode, isThermostatChangeInert, getZoneOperationalState, ZoneOperationMode } from '../util/zone-mode';
 import { decideFlowBoost, parseFlowBoostState, flowBoostCost, FlowBoostDecision, FlowBoostCost } from './flow-boost';
-import { readRunPriceLedger, summarizeEnergyWindow, HourMode } from '../util/run-price-ledger';
+import { readRunPriceLedger, summarizeEnergyWindow, HourMode, HourRunRecord } from '../util/run-price-ledger';
 import { appendJournalEvent, learnedCoastHours, readJournalEvents, JournalEvent } from '../util/heating-journal';
 import { parseShadowCurveModel, stepShadowCurve } from './shadow-curve';
 import { classifyPriceWindow, coastFloorC, decideCoast, PRICE_COAST_STATE_KEY, parseCoastState, CoastDecision, CoastState, PriceWindow } from './price-shift';
@@ -249,6 +249,8 @@ class OptimizationAbort extends Error {
 export class Optimizer {
   private priceAnalyzer: PriceAnalyzer;
   private lastHourlyPrices: Array<{ time: string; price: number }> | null = null;
+  /** What this run's zone 1 decision saw, for the hourly archive. Reset at the start of each run. */
+  private lastRunRecord: HourRunRecord | null = null;
   private thermalController: ThermalController;
   private hotWaterOptimizer: HotWaterOptimizer;
   private zoneOptimizer: ZoneOptimizer;
@@ -1158,6 +1160,7 @@ export class Optimizer {
       note: 'Starting enhanced optimization with real energy data analysis'
     });
 
+    this.lastRunRecord = null;
     try {
       const inputs = await this.collectOptimizationInputs(logger);
       inputs.priceWindow = this.computePriceWindow(inputs, logger);
@@ -1858,6 +1861,7 @@ export class Optimizer {
       maxDeltaPerChangeC: Math.max(this.getZone1Constraints().tempStep, coastStepC)
     });
     let coast = this.decideCoastForRun(inputs);
+    const coastProposed = coast;
     const coastFloor = coastFloorC({
       comfortMinC: finalConstraintsBand.minTemp,
       gateOffsetC: this.thermalController.getCurveGateOffset()
@@ -1875,6 +1879,14 @@ export class Optimizer {
         };
       }
     }
+    // The decision inputs, for the hourly archive: the replay bench checks itself against these.
+    this.lastRunRecord = {
+      roomC: Number.isFinite(Number(currentTemp)) ? Number(currentTemp) : null,
+      targetC: Number.isFinite(safeCurrentTarget) ? safeCurrentTarget : null,
+      cheapAtOrBelow: inputs.priceWindow?.cheapAtOrBelow ?? null,
+      expensiveAtOrAbove: inputs.priceWindow?.expensiveAtOrAbove ?? null,
+      coastCode: coast === null ? null : coast !== coastProposed ? 'write_limit' : (coast.code ?? null)
+    };
     const coastWrite = coast?.action === 'start' || coast?.action === 'hold' || coast?.action === 'end';
     if (coastWrite) {
       targetTemp = coast!.targetC as number;
@@ -2906,6 +2918,11 @@ export class Optimizer {
    */
   getLastHourlyPrices(): Array<{ time: string; price: number }> | null {
     return this.lastHourlyPrices;
+  }
+
+  /** The decision inputs of the last run's zone 1 step, or null when it did not get that far. */
+  getLastRunRecord(): HourRunRecord | null {
+    return this.lastRunRecord;
   }
 
   /**
