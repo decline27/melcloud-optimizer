@@ -275,4 +275,61 @@ describe('Optimizer: coasting in Curve mode', () => {
     expect(mockMel.setDeviceTemperature).not.toHaveBeenCalledWith('device-1', 1, 20);
     expect(store.price_coast_state).toBeUndefined();
   });
+  describe('flow boost water target', () => {
+    const farPeak = () => prices(Math.floor(NOW0 / HOUR) * HOUR + 10 * HOUR);
+    beforeEach(() => {
+      Object.assign(store, { flow_boost_enabled: true, comfort_lower_occupied: 20.5, comfort_upper_occupied: 22 });
+      mockMel.getUnitReadings = jest.fn().mockResolvedValue({ flowC: 35.5 });
+    });
+    const boostOptimizer = () => {
+      const optimizer = new Optimizer(mockMel, mockTibber, 'device-1', 1, createMockLogger() as any, undefined, homey);
+      optimizer.setTemperatureConstraints(20.5, 22, 1);
+      return optimizer;
+    };
+
+    test('a boost start writes the water target again once the zone is in Flow mode', async () => {
+      store.flow_boost_state = { active: false, deficitSinceMs: NOW0 - 3 * HOUR };
+      mockTibber.getPrices.mockResolvedValue(farPeak());
+      mockMel.getDeviceState.mockResolvedValue(device(20, 21));
+      await boostOptimizer().runOptimization();
+
+      const order = [...mockMel.setHeatFlowTemperature.mock.invocationCallOrder, ...mockMel.setOperationMode.mock.invocationCallOrder].sort((a, b) => a - b);
+      const kinds = order.map(n => (mockMel.setOperationMode.mock.invocationCallOrder.includes(n) ? 'mode' : 'flow'));
+      expect(kinds).toEqual(['flow', 'mode', 'flow']);
+      expect(mockMel.setHeatFlowTemperature).toHaveBeenNthCalledWith(1, 'device-1', 1, 38);
+      expect(mockMel.setHeatFlowTemperature).toHaveBeenNthCalledWith(2, 'device-1', 1, 38);
+      expect(store.flow_boost_state).toMatchObject({ active: true, flowTargetC: 38 });
+    });
+
+    test('a failed second write still saves the boost, so a later run can end it', async () => {
+      store.flow_boost_state = { active: false, deficitSinceMs: NOW0 - 3 * HOUR };
+      mockTibber.getPrices.mockResolvedValue(farPeak());
+      mockMel.getDeviceState.mockResolvedValue(device(20, 21));
+      mockMel.setHeatFlowTemperature.mockResolvedValueOnce(true).mockRejectedValueOnce(new Error('MELCloud down'));
+      await boostOptimizer().runOptimization();
+      expect(mockMel.setOperationMode).toHaveBeenCalledWith('device-1', 1, 1, 1);
+      expect(store.flow_boost_state).toMatchObject({ active: true, flowTargetC: 38 });
+    });
+
+    test('a running boost rewrites the water target when the unit reports another, and leaves a matching one alone', async () => {
+      const running = {
+        active: true, deficitSinceMs: null, startedAtMs: NOW0 - HOUR, lastWriteAtMs: NOW0 - HOUR,
+        flowTargetC: 38, bestRoomC: 20, lastProgressAtMs: NOW0 - HOUR, kind: 'comfort'
+      };
+      store.flow_boost_state = { ...running };
+      mockTibber.getPrices.mockResolvedValue(farPeak());
+      mockMel.getDeviceState.mockResolvedValue({ ...device(20, 21, false, 1), SetHeatFlowTemperatureZone1: 45 });
+      await boostOptimizer().runOptimization();
+      expect(mockMel.setHeatFlowTemperature).toHaveBeenCalledTimes(1);
+      expect(mockMel.setHeatFlowTemperature).toHaveBeenCalledWith('device-1', 1, 38);
+      expect(mockMel.setOperationMode).not.toHaveBeenCalled();
+      expect(store.flow_boost_state).toMatchObject({ active: true, flowTargetC: 38 });
+
+      mockMel.setHeatFlowTemperature.mockClear();
+      store.flow_boost_state = { ...running };
+      mockMel.getDeviceState.mockResolvedValue({ ...device(20, 21, false, 1), SetHeatFlowTemperatureZone1: 38 });
+      await boostOptimizer().runOptimization();
+      expect(mockMel.setHeatFlowTemperature).not.toHaveBeenCalled();
+    });
+  });
 });

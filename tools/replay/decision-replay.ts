@@ -129,7 +129,11 @@ function decide(hours: ArchiveHour[], i: number, previous: CoastState, window: P
   const prev = hours[i - 1] && hours[i - 1].startMs === h.startMs - HOUR_MS ? hours[i - 1] : null;
   // The run reads the device as it was at the end of the previous hour.
   const zoneMode = prev?.zoneMode ?? h.zoneMode ?? undefined;
-  const zoneHeating = prev ? (prev.heatPolls ?? 0) > 0 : (h.heatPolls ?? 0) > 0;
+  // The hour a coast started holds the polls from before the start too (and the minutes the unit
+  // takes to stop), so it says nothing about whether the coast stopped the unit: use this hour's
+  // own polls then (4 Dec 2026 09:00: 3 heating polls before the 08:05 start read as a failure).
+  const heatSource = prev && prev.coastCode !== 'start' ? prev : h;
+  const zoneHeating = (heatSource.heatPolls ?? 0) > 0;
   const boostActive = prev?.mode === 'boost' || prev?.mode === 'preheat';
   if (!cfg.shift.coastEnabled && !previous.active && !previous.blockedUntilNotExpensive) return null;
   return decideCoast({

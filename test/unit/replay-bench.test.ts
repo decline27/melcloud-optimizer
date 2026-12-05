@@ -179,6 +179,19 @@ describe('decision replay', () => {
     expect(r2.mismatches.find(m => m.startMs === limited[start].startMs)).toBeUndefined();
   });
 
+  it('judges the hour after a start by its own polls, not the heating before the start', () => {
+    const hours = recordedArchive();
+    const start = hours.findIndex(h => h.coastCode === 'start');
+    expect(hours[start + 1].coastCode).toBe('hold');
+    // The unit heated until the coast began and took a few minutes to stop.
+    hours[start] = { ...hours[start], heatPolls: 3 };
+    expect(replayRecordedHours(hours, [], cfg, D1).mismatches).toEqual([]);
+    // A coast that really did not stop the unit still reads as a failure.
+    hours[start + 1] = { ...hours[start + 1], heatPolls: 6 };
+    const failed = replayRecordedHours(hours, [], cfg, D1).mismatches;
+    expect(failed[0]).toMatchObject({ startMs: hours[start + 1].startMs, recordedCode: 'hold', replayCode: 'end_failed' });
+  });
+
   it('shows threshold mismatches only at 13:00 when the publication hour is assumed one hour early', () => {
     const r = replayRecordedHours(recordedArchive(), [], configFromSettings(settings, 13), D1);
     const wrong = r.mismatches.filter(m => m.thresholdsMatch === false).map(m => localHour(m.startMs));

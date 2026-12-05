@@ -2966,6 +2966,24 @@ export class Optimizer {
    * Curve once the room has recovered. Runs after the setpoint step so it sees this run's target.
    * Never throws: a failed boost must not fail the optimization run.
    */
+  /**
+   * Writes the boost's water target while the zone is already in Flow mode. Never throws: the
+   * caller has already switched modes and must still save the boost state.
+   */
+  private async writeBoostFlowTarget(flowC: number, why: string, logger: DecisionLogger): Promise<boolean> {
+    let confirmed = false;
+    try {
+      confirmed = await this.melCloud.setHeatFlowTemperature(this.deviceId, this.buildingId, flowC);
+    } catch (error) {
+      this.logger.warn('Flow boost: water target write failed; retrying next run', {
+        error: error instanceof Error ? error.message : String(error)
+      });
+    }
+    this.logger.log(`Flow boost: water target ${flowC}°C written (${why})${confirmed ? '' : ', not confirmed'}`);
+    logger('flow_boost.flow_target_written', { flowTargetC: flowC, why, confirmed });
+    return confirmed;
+  }
+
   private async applyFlowBoost(
     inputs: OptimizationInputs,
     zone1Result: Zone1OptimizationResult,
@@ -3062,13 +3080,28 @@ export class Optimizer {
 
       let accepted = true;
       if (decision.action === 'enter') {
-        // Water target first: harmless while still in Curve mode, and in place when Flow starts.
+        // Water target first, then Flow mode, then the water target again. The unit can ignore a
+        // flow target written while it is in Curve mode and run Flow at an older stored value
+        // (5 Dec 2026: 38 °C written, MELCloud's reply said 38, and the polls showed 45, the last
+        // value written in Flow mode). The reply echoes the request, so only the polls prove it.
         accepted = await this.melCloud.setHeatFlowTemperature(this.deviceId, this.buildingId, decision.flowTargetC as number)
           && await this.melCloud.setOperationMode(this.deviceId, this.buildingId, ZoneOperationMode.Flow, 1);
+        if (accepted) {
+          // The unit is in Flow mode now: the state must be saved whatever this write does, or no
+          // later run would end the boost. A failed write here is retried by the hourly check below.
+          await this.writeBoostFlowTarget(decision.flowTargetC as number, 'after the switch to Flow mode', logger);
+        }
       } else if (decision.action === 'raise') {
         accepted = await this.melCloud.setHeatFlowTemperature(this.deviceId, this.buildingId, decision.flowTargetC as number);
       } else if (decision.action === 'exit') {
         accepted = await this.melCloud.setOperationMode(this.deviceId, this.buildingId, ZoneOperationMode.Curve, 1);
+      } else if (previous.active && decision.state.active && zoneMode === ZoneOperationMode.Flow) {
+        // A boost carrying on: check the unit runs the water target the boost set.
+        const reportedC = Number((inputs.deviceState as unknown as Record<string, unknown>)?.SetHeatFlowTemperatureZone1);
+        const wantC = decision.state.flowTargetC;
+        if (wantC !== undefined && Number.isFinite(reportedC) && Math.abs(reportedC - wantC) >= 0.5) {
+          await this.writeBoostFlowTarget(wantC, `the unit reported ${reportedC}°C`, logger);
+        }
       }
 
       if (!accepted) {
