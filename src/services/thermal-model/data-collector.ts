@@ -70,6 +70,12 @@ export interface ThermalDataPoint {
    * The water was hotter than the curve's, so these points must not teach curve warming.
    */
   flowBoost?: boolean;
+  /**
+   * True when the weather fetch failed for this point: weatherConditions then holds placeholder
+   * zeros, not weather. Points from before this field (until Dec 2026) show a failure as wind,
+   * humidity and cloud cover all 0.
+   */
+  weatherMissing?: boolean;
 }
 
 export interface AggregatedDataPoint {

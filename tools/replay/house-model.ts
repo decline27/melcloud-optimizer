@@ -10,6 +10,10 @@
  *  Energy: heatKWh = p + q * max(0, base - outdoor), over normal (mode 'none') hours, against
  *          the training mean.
  *
+ * Sun: when hourly sun values are given (sun.ts), the room model is refitted with a fourth term,
+ *          + d * sun(t), and both are scored on the same held-out hours, so the report shows
+ *          whether sun explains room changes the heat does not.
+ *
  * Only hours with the hot-water split (archived from 3 Dec 2026) are used: house heat is the
  * hour's kWh minus its hot-water part. The room sensor steps 0.5 °C; hourly means soften that,
  * but expect a floor on the error.
@@ -41,6 +45,19 @@ interface Usable {
   heatKWh: number;
   mode: ArchiveHour['mode'];
   day: number;
+  /** Sun proxy for the hour; null when unknown (sun up, cloud cover missing). */
+  sun: number | null;
+}
+
+export interface SunScore { n: number; sunMae: number; baseMae: number; naiveMae: number }
+
+export interface SunResult {
+  d: number;
+  /** Training rows with a known sun value. */
+  trainRows: number;
+  horizons: Record<string, SunScore>;
+  /** True when adding sun lowers the error at every horizon. */
+  improves: boolean;
 }
 
 export interface HorizonScore { n: number; modelMae: number; naiveMae: number }
@@ -52,6 +69,8 @@ export type HarnessResult =
     trainDays: number;
     testDays: number;
     room: { a: number; b: number; c: number; horizons: Record<string, HorizonScore>; beatsNaive: boolean };
+    /** Null when no sun values were given or they were too few to fit. */
+    sun: SunResult | null;
     energy: { p: number; q: number; n: number; modelMae: number; meanMae: number; beatsMean: boolean } | null;
   };
 
@@ -82,7 +101,7 @@ export function leastSquares(X: number[][], y: number[]): number[] | null {
   return A.map((row, i) => row[k] / row[i]);
 }
 
-function usableHours(hours: ArchiveHour[], cal: Calendar, opts: HarnessOptions): Usable[] {
+function usableHours(hours: ArchiveHour[], cal: Calendar, opts: HarnessOptions, sun?: Map<number, number | null>): Usable[] {
   return hours
     .filter(h => h.polls >= opts.minPolls && isNum(h.roomC) && isNum(h.outdoorC) && isNum(h.kWh) && isNum(h.hotWaterKWh))
     .map(h => ({
@@ -91,15 +110,21 @@ function usableHours(hours: ArchiveHour[], cal: Calendar, opts: HarnessOptions):
       outdoorC: h.outdoorC as number,
       heatKWh: Math.max(0, (h.kWh as number) - (h.hotWaterKWh as number)),
       mode: h.mode,
-      day: localDayStartMs(h.startMs, cal.tzOffsetHours, cal.useDst)
+      day: localDayStartMs(h.startMs, cal.tzOffsetHours, cal.useDst),
+      sun: sun?.get(h.startMs) ?? null
     }))
     .sort((a, b) => a.startMs - b.startMs);
 }
 
 const mae = (errs: number[]) => (errs.length ? errs.reduce((s, e) => s + Math.abs(e), 0) / errs.length : NaN);
 
-export function runHarness(hours: ArchiveHour[], cal: Calendar, opts: HarnessOptions = DEFAULT_HARNESS): HarnessResult {
-  const usable = usableHours(hours, cal, opts);
+export function runHarness(
+  hours: ArchiveHour[],
+  cal: Calendar,
+  opts: HarnessOptions = DEFAULT_HARNESS,
+  sun?: Map<number, number | null>
+): HarnessResult {
+  const usable = usableHours(hours, cal, opts, sun);
   const perDay = new Map<number, number>();
   for (const u of usable) perDay.set(u.day, (perDay.get(u.day) ?? 0) + 1);
   const days = [...perDay.entries()].filter(([, n]) => n >= opts.minHoursPerDay).map(([d]) => d).sort((a, b) => a - b);
@@ -143,6 +168,7 @@ export function runHarness(hours: ArchiveHour[], cal: Calendar, opts: HarnessOpt
     horizons[`${k}h`] = { n: modelErr.length, modelMae: mae(modelErr), naiveMae: mae(naiveErr) };
   }
   const beatsNaive = Object.values(horizons).every(s => s.n > 0 && s.modelMae < s.naiveMae);
+  const sunResult = sun ? fitSun(usable, next, trainDays, testDays, [a, b, c]) : null;
 
   // Energy model over normal hours.
   const base = SCORECARD_CONSTANTS.WEATHER_BASE_C;
@@ -159,5 +185,61 @@ export function runHarness(hours: ArchiveHour[], cal: Calendar, opts: HarnessOpt
     energy = { p, q, n: test.length, modelMae, meanMae, beatsMean: modelMae < meanMae };
   }
 
-  return { status: 'ok', trainDays: trainDays.size, testDays: testDays.size, room: { a, b, c, horizons, beatsNaive }, energy };
+  return { status: 'ok', trainDays: trainDays.size, testDays: testDays.size, room: { a, b, c, horizons, beatsNaive }, sun: sunResult, energy };
+}
+
+/** Minimum training rows with a known sun value before the sun term is fitted. */
+const MIN_SUN_ROWS = 48;
+
+/**
+ * Refits the room model with a sun term on the training rows whose sun is known, then simulates
+ * both models over held-out starts whose every step has a known sun value.
+ */
+function fitSun(
+  usable: Usable[],
+  next: (u: Usable) => Usable | undefined,
+  trainDays: Set<number>,
+  testDays: Set<number>,
+  base: [number, number, number]
+): SunResult | null {
+  const X: number[][] = [];
+  const y: number[] = [];
+  for (const u of usable) {
+    const n = next(u);
+    if (!n || !trainDays.has(u.day) || u.sun === null) continue;
+    X.push([u.heatKWh, -(u.roomC - u.outdoorC), 1, u.sun]);
+    y.push(n.roomC - u.roomC);
+  }
+  if (X.length < MIN_SUN_ROWS) return null;
+  const fit = leastSquares(X, y);
+  if (!fit) return null;
+  const [a, b, c, d] = fit;
+  const [a0, b0, c0] = base;
+
+  const horizons: Record<string, SunScore> = {};
+  for (const k of HORIZONS) {
+    const sunErr: number[] = [];
+    const baseErr: number[] = [];
+    const naiveErr: number[] = [];
+    for (const u of usable) {
+      if (!testDays.has(u.day)) continue;
+      let roomSun = u.roomC;
+      let roomBase = u.roomC;
+      let cur: Usable | undefined = u;
+      let known = true;
+      for (let j = 0; j < k && cur; j++) {
+        if (cur.sun === null) { known = false; break; }
+        roomSun += a * cur.heatKWh - b * (roomSun - cur.outdoorC) + c + d * cur.sun;
+        roomBase += a0 * cur.heatKWh - b0 * (roomBase - cur.outdoorC) + c0;
+        cur = next(cur);
+      }
+      if (!known || !cur) continue;
+      sunErr.push(roomSun - cur.roomC);
+      baseErr.push(roomBase - cur.roomC);
+      naiveErr.push(u.roomC - cur.roomC);
+    }
+    horizons[`${k}h`] = { n: sunErr.length, sunMae: mae(sunErr), baseMae: mae(baseErr), naiveMae: mae(naiveErr) };
+  }
+  const improves = Object.values(horizons).every(s => s.n > 0 && s.sunMae < s.baseMae);
+  return { d, trainRows: X.length, horizons, improves };
 }

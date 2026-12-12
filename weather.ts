@@ -22,6 +22,8 @@ interface ForecastInstant {
   humidity: NullableNumber;
   windSpeed: NullableNumber;
   cloudCover: NullableNumber;
+  /** mm over the next hour (met.no next_1_hours). */
+  precipitation: NullableNumber;
   symbol: string | null;
 }
 
@@ -96,12 +98,14 @@ class WeatherApi {
       const first = series[0];
       const instant = first?.data?.instant?.details ?? {};
       const nextSymbol = first?.data?.next_1_hours?.summary?.symbol_code ?? 'na';
+      const nextPrecip = first?.data?.next_1_hours?.details?.precipitation_amount;
 
       const current: ForecastInstant = {
         temperature: this.numOrNull(instant.air_temperature),
         humidity: this.numOrNull(instant.relative_humidity),
         windSpeed: this.numOrNull(instant.wind_speed),
         cloudCover: this.numOrNull(instant.cloud_area_fraction),
+        precipitation: this.numOrNull(nextPrecip),
         symbol: nextSymbol
       };
 
@@ -114,6 +118,7 @@ class WeatherApi {
           humidity: this.numOrNull(details.relative_humidity),
           windSpeed: this.numOrNull(details.wind_speed),
           cloudCover: this.numOrNull(details.cloud_area_fraction),
+          precipitation: this.numOrNull(entry?.data?.next_1_hours?.details?.precipitation_amount),
           symbol
         };
       });
@@ -136,6 +141,7 @@ class WeatherApi {
         humidity: null,
         windSpeed: null,
         cloudCover: null,
+        precipitation: null,
         symbol: 'na'
       },
       hourly: []
@@ -191,14 +197,36 @@ class WeatherApi {
       const url = `https://api.met.no/weatherapi/locationforecast/2.0/compact?lat=${lat.toFixed(4)}&lon=${lon.toFixed(4)}`;
       const json = await this.getJSON(url);
       const mapped = this.mapMetNoToForecast(json);
+      if (mapped.hourly.length === 0) {
+        throw new Error('Met.no returned no forecast hours');
+      }
       this.lastForecast = mapped;
       this.lastFetchTs = now;
       return mapped;
     } catch (error) {
       this.error('Weather forecast fetch failed', error);
-      return this.emptyForecast();
+      return this.staleForecast(Date.now()) ?? this.emptyForecast();
     }
   }
+
+  /**
+   * After a failed fetch: the last good forecast, if it is under STALE_FORECAST_MAX_MS old,
+   * with `current` taken from its entry for this hour. A recent forecast of this hour beats no
+   * weather at all; older than that, report nothing rather than guess.
+   */
+  private staleForecast(nowMs: number): WeatherForecast | null {
+    const last = this.lastForecast;
+    if (!last || nowMs - this.lastFetchTs > WeatherApi.STALE_FORECAST_MAX_MS) return null;
+    const started = last.hourly.filter(h => Date.parse(h.time) <= nowMs);
+    const entry = started[started.length - 1];
+    if (!entry) return null;
+    this.log(`Weather: using the forecast fetched ${Math.round((nowMs - this.lastFetchTs) / 60000)} min ago for this hour`);
+    const { time: _time, ...current } = entry;
+    return { current, hourly: last.hourly.filter(h => Date.parse(h.time) >= Date.parse(entry.time)) };
+  }
+
+  /** How old a forecast may be and still stand in for a failed fetch. */
+  private static readonly STALE_FORECAST_MAX_MS = 6 * 60 * 60 * 1000;
 
   async getCurrentWeather(): Promise<ForecastInstant> {
     try {
@@ -211,6 +239,7 @@ class WeatherApi {
         humidity: null,
         windSpeed: null,
         cloudCover: null,
+        precipitation: null,
         symbol: 'na'
       };
     }

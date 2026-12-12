@@ -1,6 +1,8 @@
 import { knownPricesAt } from '../../tools/replay/prices';
 import { configFromSettings, recordedStateBefore, replayFree, replayRecordedHours, ReplayConfig } from '../../tools/replay/decision-replay';
 import { leastSquares, runHarness } from '../../tools/replay/house-model';
+import { solarElevationDeg, sunProxy } from '../../tools/replay/sun';
+import { weatherFromThermalPoints } from '../../tools/replay/snapshot';
 import { classifyPriceWindow, CoastState, decideCoast } from '../../src/services/price-shift';
 import { PRICE_SHIFT_CONSTANTS } from '../../src/constants';
 import type { ArchiveHour } from '../../src/util/heating-archive';
@@ -79,6 +81,65 @@ describe('house model harness', () => {
     expect(r.testDays).toBe(5);
     expect(r.room.beatsNaive).toBe(true);
     expect(r.room.horizons['6h'].modelMae).toBeLessThan(1e-6);
+    expect(r.sun).toBeNull();
+  });
+
+  it('finds the sun term when the room also warms with sun, and it lowers the error', () => {
+    const d = 1.5;
+    const sunAt = (i: number) => (i % 24 >= 9 && i % 24 <= 14 ? 0.1 + 0.05 * ((i * 31) % 5) : 0);
+    const out: ArchiveHour[] = [];
+    let room = 21;
+    for (let i = 0; i < 15 * 24; i++) {
+      const outdoor = 2 + 4 * Math.sin(i / 7);
+      const heat = 0.4 + 0.8 * ((i * 7919) % 13) / 13;
+      out.push(row(D1 + i * HOUR, { roomC: room, outdoorC: outdoor, kWh: heat + 0.1, hotWaterKWh: 0.1 }));
+      room += 0.3 * heat - 0.05 * (room - outdoor) + 0.02 + d * sunAt(i);
+    }
+    const sun = new Map(out.map((h, i) => [h.startMs, sunAt(i)]));
+    const r = runHarness(out, cal, undefined, sun);
+    if (r.status !== 'ok' || !r.sun) throw new Error('expected a sun fit');
+    expect(r.sun.d).toBeCloseTo(d, 3);
+    expect(r.sun.improves).toBe(true);
+  });
+});
+
+describe('sun proxy', () => {
+  const LAT = 55.6;
+  const LON = 13.0;
+
+  it('puts the December noon sun near 11 degrees in southern Sweden', () => {
+    const elev = solarElevationDeg(Date.UTC(2026, 11, 12, 11, 8), LAT, LON); // about solar noon
+    expect(elev).toBeGreaterThan(10);
+    expect(elev).toBeLessThan(12.5);
+  });
+
+  it('is 0 at night whatever the cloud, and unknown by day without cloud cover', () => {
+    expect(sunProxy(Date.UTC(2026, 11, 12, 22), LAT, LON, null)).toBe(0);
+    expect(sunProxy(Date.UTC(2026, 11, 12, 10), LAT, LON, null)).toBeNull();
+  });
+
+  it('drops with cloud cover', () => {
+    const clear = sunProxy(Date.UTC(2026, 11, 12, 10), LAT, LON, 0)!;
+    const overcast = sunProxy(Date.UTC(2026, 11, 12, 10), LAT, LON, 100)!;
+    expect(clear).toBeGreaterThan(0.15);
+    expect(overcast).toBeCloseTo(clear * 0.25, 6);
+  });
+});
+
+describe('weatherFromThermalPoints', () => {
+  it('reads cloud cover per hour and treats failed fetches as unknown', () => {
+    const w = weatherFromThermalPoints([
+      { timestamp: '2026-12-12T13:00:07Z', weatherConditions: { windSpeed: 6, humidity: 70, cloudCover: 12 } },
+      { timestamp: '2026-12-12T14:00:05Z', weatherConditions: { windSpeed: 0, humidity: 0, cloudCover: 0 } },
+      { timestamp: '2026-12-12T15:00:05Z', weatherMissing: true, weatherConditions: { windSpeed: 0, humidity: 0, cloudCover: 0 } },
+      { timestamp: '2026-12-12T16:00:05Z', weatherConditions: { windSpeed: 3, humidity: 80, cloudCover: 0 } }
+    ]);
+    expect(w).toEqual([
+      { startMs: Date.UTC(2026, 11, 12, 13), cloudPct: 12 },
+      { startMs: Date.UTC(2026, 11, 12, 14), cloudPct: null },
+      { startMs: Date.UTC(2026, 11, 12, 15), cloudPct: null },
+      { startMs: Date.UTC(2026, 11, 12, 16), cloudPct: 0 }
+    ]);
   });
 });
 

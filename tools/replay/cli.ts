@@ -13,6 +13,7 @@ import { fetchSnapshot, loadSnapshot, saveSnapshot } from './snapshot';
 import { configFromSettings, replayFree, replayRecordedHours } from './decision-replay';
 import { runHarness } from './house-model';
 import { formatReport } from './report';
+import { sunProxy } from './sun';
 
 const DATA_DIR = path.resolve(__dirname, '../../../replay-data');
 
@@ -64,7 +65,14 @@ function main(): void {
     }
     free = { label: overrides.join(', '), result: replayFree(snapshot.hours, snapshot.events, configFromSettings(values, tomorrowHour), fromMs) };
   }
-  const harness = runHarness(snapshot.hours, cfg.calendar);
+  // Sun per archived hour: 0 at night, null when the sun was up and the cloud cover is unknown.
+  let sun: Map<number, number | null> | undefined;
+  if (snapshot.location && snapshot.weather) {
+    const cloud = new Map(snapshot.weather.map(w => [w.startMs, w.cloudPct]));
+    const { lat, lon } = snapshot.location;
+    sun = new Map(snapshot.hours.map(h => [h.startMs, sunProxy(h.startMs, lat, lon, cloud.get(h.startMs) ?? null)]));
+  }
+  const harness = runHarness(snapshot.hours, cfg.calendar, undefined, sun);
   console.log(formatReport({ file, snapshot, tz, replay, free, harness }));
 }
 

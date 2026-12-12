@@ -20,6 +20,41 @@ export interface Snapshot {
   hours: ArchiveHour[];
   days: DailyRecord[];
   events: JournalEvent[];
+  /** Cloud cover per hourly run, from the thermal model's points. Absent in older snapshots. */
+  weather?: WeatherHour[];
+  /** Home location rounded to 0.1 degree: enough for the sun's height. */
+  location?: { lat: number; lon: number } | null;
+}
+
+export interface WeatherHour {
+  /** Start of the hour the run fell in. */
+  startMs: number;
+  /** null when the weather fetch failed for that run. */
+  cloudPct: number | null;
+}
+
+interface StoredThermalPoint {
+  timestamp?: string;
+  weatherMissing?: boolean;
+  weatherConditions?: { windSpeed?: number; humidity?: number; cloudCover?: number };
+}
+
+/**
+ * Hourly cloud cover from the stored thermal points. A failed fetch is flagged since Dec 2026;
+ * before that it shows as wind, humidity and cloud all 0 (humidity 0 never happens outdoors).
+ */
+export function weatherFromThermalPoints(points: unknown): WeatherHour[] {
+  if (!Array.isArray(points)) return [];
+  const byHour = new Map<number, number | null>();
+  for (const p of points as StoredThermalPoint[]) {
+    const t = p?.timestamp ? Date.parse(p.timestamp) : NaN;
+    if (!Number.isFinite(t)) continue;
+    const w = p.weatherConditions;
+    const failed = p.weatherMissing === true || !w || typeof w.cloudCover !== 'number' ||
+      (w.windSpeed === 0 && w.humidity === 0 && w.cloudCover === 0);
+    byHour.set(Math.floor(t / 3600000) * 3600000, failed ? null : w!.cloudCover as number);
+  }
+  return [...byHour.entries()].sort((a, b) => a[0] - b[0]).map(([startMs, cloudPct]) => ({ startMs, cloudPct }));
 }
 
 const APP = 'com.melcloud.optimize';
@@ -72,13 +107,19 @@ export function fetchSnapshot(): Snapshot {
   if (!archive?.success) throw new Error('heatingArchive endpoint failed');
   const days = setting('heating_journal_days');
   const events = setting('heating_journal_events');
+  const thermal = setting('thermal_model_data');
+  const lat = Number(setting('latitude'));
+  const lon = Number(setting('longitude'));
+  const round1 = (v: number) => Math.round(v * 10) / 10;
   return {
     fetchedAtMs: Date.now(),
     settings,
     fingerprint,
     hours: archive.hours ?? [],
     days: Array.isArray(days) ? days as DailyRecord[] : [],
-    events: Array.isArray(events) ? events as JournalEvent[] : []
+    events: Array.isArray(events) ? events as JournalEvent[] : [],
+    weather: weatherFromThermalPoints(typeof thermal === 'string' ? JSON.parse(thermal) : thermal),
+    location: Number.isFinite(lat) && Number.isFinite(lon) && (lat !== 0 || lon !== 0) ? { lat: round1(lat), lon: round1(lon) } : null
   };
 }
 

@@ -1548,6 +1548,10 @@ export class Optimizer {
           roomTargetMode: roomTargetIsRoomTemp,
           // Boosted hours run hotter water than the curve: keep them out of the curve learning.
           ...(this.isFlowBoostActive() ? { flowBoost: true } : {}),
+          // A failed weather fetch leaves the fields null. The zeros below keep the point valid
+          // for the thermal model, but they read as a clear, calm day: flag them so no reader
+          // takes them for weather.
+          ...(weatherInfo?.current && typeof weatherInfo.current.cloudCover !== 'number' ? { weatherMissing: true } : {}),
           weatherConditions: weatherInfo?.current ? {
             windSpeed: weatherInfo.current.windSpeed ?? 0,
             humidity: weatherInfo.current.humidity ?? 0,
@@ -1563,7 +1567,7 @@ export class Optimizer {
           heatingActive: dataPoint.heatingActive,
           zoneMode: describeZoneMode(operationModeZone1),
           learns: roomTargetIsRoomTemp ? 'heating and cooling' : 'cooling only',
-          hasWeather: !!weatherInfo?.current
+          hasWeather: typeof weatherInfo?.current?.cloudCover === 'number'
         });
       } catch (error) {
         this.logger.error('Error collecting thermal data point:', error);

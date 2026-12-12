@@ -23,6 +23,12 @@ export function formatReport(args: {
   const withSplit = s.hours.filter(h => h.hotWaterKWh !== null).length;
   lines.push(`Replay bench - snapshot ${args.file}`);
   lines.push(`Fetched ${local(s.fetchedAtMs, tz)} local. Archive: ${archived} hours, ${withRun} with a run record, ${withSplit} with the hot-water split.`);
+  if (s.weather) {
+    const known = s.weather.filter(w => w.cloudPct !== null).length;
+    lines.push(`Weather: ${s.weather.length} hourly runs with a weather record, ${known} with cloud cover, ${s.weather.length - known} failed fetches. Location ${s.location ? 'known' : 'missing (no sun term)'}.`);
+  } else {
+    lines.push('Weather: not in this snapshot (fetched before the bench read it); no sun term.');
+  }
   lines.push(`Settings fingerprint ${s.fingerprint?.hash ?? '-'} since ${s.fingerprint ? local(s.fingerprint.sinceMs, tz) : '-'}; scoring from ${local(r.fromMs, tz)}.`);
   lines.push('');
   lines.push('1. Decision replay (coast), teacher-forced');
@@ -54,6 +60,15 @@ export function formatReport(args: {
       lines.push(`   ${k} ahead: model MAE ${f(v.modelMae, 2)} C vs naive ${f(v.naiveMae, 2)} C (n=${v.n})`);
     }
     lines.push(`   ${hm.room.beatsNaive ? 'Beats' : 'Does NOT beat'} the naive baseline at every horizon.`);
+    if (hm.sun) {
+      lines.push(`   With sun: + ${f(hm.sun.d)} x sun (fitted on ${hm.sun.trainRows} rows). Same held-out hours, sun known:`);
+      for (const [k, v] of Object.entries(hm.sun.horizons)) {
+        lines.push(`   ${k} ahead: with sun ${f(v.sunMae, 2)} C, without ${f(v.baseMae, 2)} C, naive ${f(v.naiveMae, 2)} C (n=${v.n})`);
+      }
+      lines.push(`   Sun ${hm.sun.improves ? 'lowers' : 'does NOT lower'} the error at every horizon.`);
+    } else {
+      lines.push('   With sun: not fitted (no sun values, or too few training hours with known cloud cover).');
+    }
     if (hm.energy) {
       lines.push(`   Energy (normal hours): ${f(hm.energy.p)} + ${f(hm.energy.q)} x max(0, 20 - outdoor) kWh; MAE ${f(hm.energy.modelMae)} vs mean ${f(hm.energy.meanMae)} (n=${hm.energy.n}) - ${hm.energy.beatsMean ? 'beats' : 'does NOT beat'} the mean.`);
     }
