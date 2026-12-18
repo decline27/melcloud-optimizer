@@ -136,3 +136,25 @@ export function isThermostatChangeInert(params: {
   }
   return roomC < Math.min(fromC, toC) - marginC || roomC > Math.max(fromC, toC) + Math.max(marginC, gateOffC);
 }
+
+/**
+ * Highest zone target that still keeps the room inside the comfort band.
+ *
+ * In Curve mode the target is an on/off gate: the unit heats until the room is the stop margin
+ * above the target. A target at the band maximum therefore lets the room run the margin
+ * past it (live 2026-12-05/06: target 22, band 20.5-22, room 22.5 with the unit still heating).
+ * So the target stops the margin below the maximum, never below the minimum. In Room mode, or
+ * when the mode is not reported, the target is the room temperature and the maximum stands. So it
+ * does in Flow mode: only Curve mode was measured to gate on the room setpoint.
+ */
+export function gateTargetCeilingC(params: {
+  operationMode: number | undefined | null;
+  comfortMinC: number;
+  comfortMaxC: number;
+  /** Room above the target at which the unit stops heating (`curve_gate_off_offset_c`), °C. */
+  gateOffC: number;
+}): number {
+  const { operationMode, comfortMinC, comfortMaxC, gateOffC } = params;
+  if (operationMode !== ZoneOperationMode.Curve || !Number.isFinite(gateOffC) || gateOffC <= 0) return comfortMaxC;
+  return Math.max(comfortMinC, comfortMaxC - gateOffC);
+}

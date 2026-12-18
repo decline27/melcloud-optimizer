@@ -46,7 +46,7 @@ import { isNightHour } from '../util/night-setback';
 import { AdaptiveParametersLearner, LearnedControlParameters } from './adaptive-parameters';
 import { COMFORT_CONSTANTS, PRICE_SHIFT_CONSTANTS } from '../constants';
 import { resolvePriceThresholds } from './price-classifier';
-import { isRoomTargetMode, describeZoneMode, isThermostatChangeInert, getZoneOperationalState, ZoneOperationMode } from '../util/zone-mode';
+import { isRoomTargetMode, describeZoneMode, isThermostatChangeInert, getZoneOperationalState, ZoneOperationMode, gateTargetCeilingC } from '../util/zone-mode';
 import { decideFlowBoost, parseFlowBoostState, flowBoostCost, FlowBoostDecision, FlowBoostCost } from './flow-boost';
 import { readRunPriceLedger, summarizeEnergyWindow, HourMode, HourRunRecord } from '../util/run-price-ledger';
 import { appendJournalEvent, learnedCoastHours, readJournalEvents, JournalEvent } from '../util/heating-journal';
@@ -1853,11 +1853,19 @@ export class Optimizer {
     const coastStepC = this.settingsLoader?.loadPriceShiftSettings().coastStepC ?? this.getZone1Constraints().tempStep;
     // A coast target may sit up to the stop margin below the comfort minimum (coastFloorC): the
     // room is guarded in decideCoast instead. A restore uses the band as usual.
+    // In Curve mode the unit heats until the room is the stop margin above the target, so the
+    // target stops that far below the band maximum (gateTargetCeilingC).
+    const targetCeilingC = gateTargetCeilingC({
+      operationMode: operationModeZone1,
+      comfortMinC: finalConstraintsBand.minTemp,
+      comfortMaxC: finalConstraintsBand.maxTemp,
+      gateOffC: this.thermalController.getCurveGateOffset()
+    });
     const coastConstraints = (proposedC: number, floorC: number = finalConstraintsBand.minTemp) => applySetpointConstraints({
       proposedC,
       currentTargetC: safeCurrentTarget,
       minC: floorC,
-      maxC: finalConstraintsBand.maxTemp,
+      maxC: targetCeilingC,
       stepC: this.getZone1Constraints().tempStep,
       deadbandC: this.getZone1Constraints().deadband,
       minChangeMinutes: this.minSetpointChangeMinutes,
@@ -1903,7 +1911,7 @@ export class Optimizer {
       proposedC: targetTemp,
       currentTargetC: safeCurrentTarget,
       minC: finalConstraintsBand.minTemp,
-      maxC: finalConstraintsBand.maxTemp,
+      maxC: targetCeilingC,
       stepC: this.getZone1Constraints().tempStep,
       deadbandC: this.getZone1Constraints().deadband,
       minChangeMinutes: this.minSetpointChangeMinutes,

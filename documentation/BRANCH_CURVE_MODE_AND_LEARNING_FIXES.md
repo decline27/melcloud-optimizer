@@ -650,3 +650,57 @@ blow-up bug from this exact formula when outdoor > supply temperature.
   slider does nothing.
 - The `LEARNING_ADJUST` headline is chosen by substring-matching the word "comfort" in a prose
   reason string, so holds are labelled as actions ("Adjusting to 21.0 °C … Room: Holding 21.0 °C").
+
+---
+
+## 10. Where the money is (2026-12-18, 17 whole days of archive, 1-17 Dec)
+
+Asked to make the saving logic "10x better", the archive was measured first
+(`npm run replay`, section 4). Read this before adding another price rule.
+
+| Item | 17 days | Per day |
+|---|---|---|
+| Heat pump, all | 326 kWh, 1034 SEK | 60.8 SEK |
+| Space-heat timing gain (paid vs each day's mean price) | 8.8 SEK | 0.5 SEK |
+| Hot-water timing gain | 0.2 SEK | 0 |
+| Hot water free to move, against the day's two cheapest hours (ceiling) | 14.6 SEK | 0.9 SEK |
+| Coasts with the gain test off: 13 starts instead of 6, about 0.75 kWh each | about 20 SEK | about 1.2 SEK |
+| Comfort boosts, gross | 116 SEK (36 h) | on 5 days |
+| Bought with the room at or above the band maximum (Curve mode), gross | 15.2 kWh, 52 SEK | on 5 days |
+| Hours below the comfort minimum / above the maximum | 56 h / 7 h | |
+
+- **Price timing has a ceiling of about 2 SEK a day here (3-4 % of the bill).** The room sits at
+  20.5-21.0 against a 20.5 minimum, and a coast drops it 0.5 °C in one to two hours, so the
+  house stores about one hour of heating. The bill is kWh and COP, not timing.
+- **How much heat a coast buys back is not known.** The gain test
+  (`price_shift_coast_min_gain`) assumes all of it, bought in the hours right after, which is why
+  four of six coasts started on the last hour of the expensive stretch. Against the
+  outdoor-based normal hour (0.960 - 0.0727 x outdoor kWh) the three hours after the six coasts
+  bought back 27 % of what was skipped (0.97 of 3.58 kWh). But the same baseline was off by -1.6
+  to +0.4 kWh in the three hours before each coast, so the true share could be anywhere from a
+  quarter to three quarters. Six coasts cannot settle it. The gain test was left alone: turning
+  it off adds about seven coast hours in 17 days, and the room has no reserve to spare (it read
+  below the minimum for 56 h in these days, on nights with and without a coast).
+- **The largest avoidable cost seen was the comfort boost**: four boosts on 12-16 Dec cost about
+  32 SEK more than normal running, with 10-15 h a day below the minimum. The owner's curve shift
+  (+4 since 17 Dec) removed it on the first night. The app cannot shift the curve.
+- **Fixed, not yet installed: in Curve mode the unit could heat one stop margin past the band
+  maximum.** Target 22 with a 1.0 °C margin stops at 23 (5-6 Dec: room 22.5, still heating). The
+  zone target now stops at the maximum less the margin (`gateTargetCeilingC`,
+  `src/util/zone-mode.ts`), in Curve mode only, coast restores included.
+  - Size: in these 17 days the unit ran 21 h with the room reading 22 or more and the target at
+    22, buying 14.6 kWh (50 SEK, gross: part of it is bought later instead). Most of it fell on
+    5-6 Dec (20 of the 27 hours at or above 22; why the room ran that warm then is not known).
+    In the mild days since, the room has not reached 22, and on such days the rule changes
+    nothing.
+  - What the owner will see: after a stop at 22 the unit starts again when the room reads about
+    21, not at once. The 21/22 target flips end (about 3 target changes a day were seen).
+  - Flow boost is not changed: the ceiling does not apply in Flow mode, so during a boost the
+    target moves as before and the boost ends where it did.
+- **Hot water:** the tank target changes about 7 times a day between 44 and 50 and most changes
+  start nothing. 9 of 26 kWh were reheats from below the minimum, which must not wait. Retiming
+  the rest is worth at most 0.9 SEK a day. Not changed: what starts a reheat is not yet clear
+  (several began with no target change).
+- **Run time was not measured.** Journal events are stamped 5-18 s after the hour, which bounds a
+  run; the decision code itself is arithmetic on a few dozen prices. The time is most likely
+  MELCloud calls.

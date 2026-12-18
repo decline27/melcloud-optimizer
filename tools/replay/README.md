@@ -14,3 +14,9 @@ is part of the Homey app, nothing is scheduled, and nothing is written to the Ho
 Scoring starts at the last settings/build change (the snapshot holds only the current settings).
 The what-if (`--set`) counts decisions with the room as recorded; it gives no money figures.
 Money what-ifs wait until the house model beats its naive baseline on held-out days.
+
+Section 4, "Where the money is", is arithmetic on the recorded hours: what space heat and hot
+water paid against each day's mean price, the hot-water reheats that were free to move against
+the day's two cheapest hours, the coasts the gain test refused, boost hours, hours outside the
+comfort band, and how often the targets changed. Its best cases know every price in advance and
+ignore comfort, so they are ceilings, not forecasts.

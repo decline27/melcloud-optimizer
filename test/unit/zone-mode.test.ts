@@ -1,5 +1,5 @@
 import { describe, expect, test } from '@jest/globals';
-import { isRoomTargetMode, describeZoneMode, getZoneOperationalState, isThermostatChangeInert, ZoneOperationMode } from '../../src/util/zone-mode';
+import { isRoomTargetMode, describeZoneMode, getZoneOperationalState, isThermostatChangeInert, ZoneOperationMode, gateTargetCeilingC } from '../../src/util/zone-mode';
 
 describe('isRoomTargetMode', () => {
   test('Room mode (0) yields a genuine room target', () => {
@@ -153,5 +153,28 @@ describe('isThermostatChangeInert', () => {
 
   test('no room reading: never inert', () => {
     expect(curve(Number.NaN, 23, 24)).toBe(false);
+  });
+});
+
+describe('gateTargetCeilingC', () => {
+  const band = { comfortMinC: 20.5, comfortMaxC: 22, gateOffC: 1 };
+
+  test('Curve mode: the stop margin below the band maximum', () => {
+    expect(gateTargetCeilingC({ ...band, operationMode: ZoneOperationMode.Curve })).toBe(21);
+  });
+
+  test('Room, Flow and unreported mode: the band maximum', () => {
+    expect(gateTargetCeilingC({ ...band, operationMode: ZoneOperationMode.Flow })).toBe(22);
+    expect(gateTargetCeilingC({ ...band, operationMode: ZoneOperationMode.Room })).toBe(22);
+    expect(gateTargetCeilingC({ ...band, operationMode: undefined })).toBe(22);
+  });
+
+  test('never below the comfort minimum, for a band narrower than the margin', () => {
+    expect(gateTargetCeilingC({ comfortMinC: 21, comfortMaxC: 21.5, gateOffC: 1, operationMode: ZoneOperationMode.Curve })).toBe(21);
+  });
+
+  test('an unusable margin leaves the band maximum', () => {
+    expect(gateTargetCeilingC({ ...band, gateOffC: NaN, operationMode: ZoneOperationMode.Curve })).toBe(22);
+    expect(gateTargetCeilingC({ ...band, gateOffC: 0, operationMode: ZoneOperationMode.Curve })).toBe(22);
   });
 });

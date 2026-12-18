@@ -14,6 +14,7 @@ import { configFromSettings, replayFree, replayRecordedHours } from './decision-
 import { runHarness } from './house-model';
 import { formatReport } from './report';
 import { sunProxy } from './sun';
+import { leverReport } from './levers';
 
 const DATA_DIR = path.resolve(__dirname, '../../../replay-data');
 
@@ -73,7 +74,13 @@ function main(): void {
     sun = new Map(snapshot.hours.map(h => [h.startMs, sunProxy(h.startMs, lat, lon, cloud.get(h.startMs) ?? null)]));
   }
   const harness = runHarness(snapshot.hours, cfg.calendar, undefined, sun);
-  console.log(formatReport({ file, snapshot, tz, replay, free, harness }));
+  const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+  const levers = leverReport(snapshot.hours, {
+    tzOffsetHours: tz,
+    tankMinC: num(snapshot.settings.min_tank_temp),
+    coastDropC: cfg.shift.coastDropC
+  });
+  console.log(formatReport({ file, snapshot, tz, replay, free, harness, levers }));
 }
 
 main();

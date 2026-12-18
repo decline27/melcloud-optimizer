@@ -3,6 +3,7 @@
 import type { Snapshot } from './snapshot';
 import type { FreeRunResult, ReplayResult } from './decision-replay';
 import type { HarnessResult } from './house-model';
+import { formatLevers, type LeverReport } from './levers';
 
 const pct = (n: number, d: number) => (d > 0 ? `${Math.round((n / d) * 100)}%` : '-');
 const f = (v: number, digits = 3) => (Number.isFinite(v) ? v.toFixed(digits) : '-');
@@ -15,6 +16,7 @@ export function formatReport(args: {
   replay: ReplayResult;
   free?: { label: string; result: FreeRunResult } | null;
   harness: HarnessResult;
+  levers?: LeverReport;
 }): string {
   const { snapshot: s, replay: r, harness: hm, tz } = args;
   const lines: string[] = [];
@@ -72,6 +74,11 @@ export function formatReport(args: {
     if (hm.energy) {
       lines.push(`   Energy (normal hours): ${f(hm.energy.p)} + ${f(hm.energy.q)} x max(0, 20 - outdoor) kWh; MAE ${f(hm.energy.modelMae)} vs mean ${f(hm.energy.meanMae)} (n=${hm.energy.n}) - ${hm.energy.beatsMean ? 'beats' : 'does NOT beat'} the mean.`);
     }
+  }
+  if (args.levers) {
+    lines.push('');
+    lines.push('4. Where the money is (recorded hours, best cases know every price in advance)');
+    lines.push(...formatLevers(args.levers));
   }
   return lines.join('\n');
 }

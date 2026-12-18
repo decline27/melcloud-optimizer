@@ -94,7 +94,9 @@ describe('Optimizer: coasting in Curve mode', () => {
     mockMel.setDeviceTemperature.mockClear();
 
     await optimizer.runOptimization();
-    expect(mockMel.setDeviceTemperature).toHaveBeenCalledWith('device-1', 1, 23);
+    // Back to 22, not the 23 it replaced: in Curve mode a 23 target would heat the room to 24,
+    // the stop margin past the band maximum.
+    expect(mockMel.setDeviceTemperature).toHaveBeenCalledWith('device-1', 1, 22);
     expect(store.price_coast_state).toEqual({ active: false });
     expect(optimizer.getLastRunRecord()).toMatchObject({ roomC: 21.2, targetC: 20, coastCode: 'end_not_expensive' });
 
@@ -226,8 +228,38 @@ describe('Optimizer: coasting in Curve mode', () => {
     mockTibber.getPrices.mockResolvedValue(twoHourPeak());
     mockMel.getDeviceState.mockResolvedValue(device(20, 19, true));
     await optimizer.runOptimization();
-    expect(mockMel.setDeviceTemperature).toHaveBeenCalledWith('device-1', 1, 22);
+    // Restored to the gate ceiling (band maximum less the stop margin), where the unit stops at 22.
+    expect(mockMel.setDeviceTemperature).toHaveBeenCalledWith('device-1', 1, 21);
     expect(store.price_coast_state).toEqual({ active: false });
+  });
+
+  describe('gate ceiling: the unit stops at the band maximum', () => {
+    // Flat prices: no coast, no preheat, nothing but the normal target.
+    const flat = () => {
+      const base = Math.floor(NOW0 / HOUR) * HOUR;
+      const list = [];
+      for (let i = -12; i <= 12; i++) list.push({ time: new Date(base + i * HOUR).toISOString(), price: 3 });
+      return { current: list[12], prices: list, priceLevel: 'NORMAL' };
+    };
+    const run = async (roomC: number, targetC: number, zoneMode: number) => {
+      store.comfort_lower_occupied = 20.5;
+      store.comfort_upper_occupied = 22;
+      mockTibber.getPrices.mockResolvedValue(flat());
+      mockMel.getDeviceState.mockResolvedValue(device(roomC, targetC, false, zoneMode));
+      const optimizer = new Optimizer(mockMel, mockTibber, 'device-1', 1, createMockLogger() as any, undefined, homey);
+      optimizer.setTemperatureConstraints(20.5, 22, 1);
+      await optimizer.runOptimization();
+    };
+
+    test('Curve mode: a 22 target with the room at 21.5 comes down to 21 (live 2026-12-05: room 22.5 and still heating)', async () => {
+      await run(21.5, 22, 2);
+      expect(mockMel.setDeviceTemperature).toHaveBeenCalledWith('device-1', 1, 21);
+    });
+
+    test('Curve mode: no target above 21 is written, whatever the room', async () => {
+      await run(20.5, 21, 2);
+      for (const call of mockMel.setDeviceTemperature.mock.calls) expect(call[2]).toBeLessThanOrEqual(21);
+    });
   });
 
   test('a run that stops early ends a coast whose target is under the comfort minimum', async () => {
